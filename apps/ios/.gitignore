@@ -1,0 +1,5 @@
+# Local personal signing & TestFlight archive artifacts (NEVER commit personal Team/Bundle IDs)
+LocalSigning.xcconfig
+ExportOptions.plist
+*.xcarchive/
+build/

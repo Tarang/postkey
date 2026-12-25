@@ -81,6 +81,7 @@ targets:
           UIColorName: AccentColor
         UIRequiredDeviceCapabilities:
           - arm64
+        UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
     settings:
