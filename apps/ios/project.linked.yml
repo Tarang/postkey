@@ -1,0 +1,139 @@
+# Local device/simulator XcodeGen spec linking the compiled Rust `PostkeyCore.xcframework`
+# and UniFFI Swift bindings (`-D POSTKEY_CORE_FFI_LINKED`).
+#
+# Prerequisite: run `./scripts/build-mobile-bindings.sh` from the repository root so
+# `crates/postkey-ffi/build/PostkeyCore.xcframework` and
+# `crates/postkey-ffi/generated/swift/PostkeyCore.swift` exist.
+#
+# Generate gitignored `apps/ios/Postkey.xcodeproj` with:
+#   cd apps/ios && xcodegen generate --spec project.linked.yml
+#
+# NOTE: CI continues to use `apps/ios/project.yml` (unlinked syntax/spec check without
+# requiring Rust cross-compilation on the macOS runner).
+name: Postkey
+options:
+  bundleIdPrefix: org.postkey
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  generateEmptyDirectories: false
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    # Override DEVELOPMENT_TEAM via xcconfig or xcodebuild CLI for paid Apple Developer signing + APNs
+    CODE_SIGN_STYLE: Automatic
+    DEVELOPMENT_TEAM: ""
+
+configs:
+  Debug: debug
+  Release: release
+
+targets:
+  PostkeyCore:
+    type: library.static
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: ../../crates/postkey-ffi/generated/swift/PostkeyCore.swift
+    dependencies:
+      - framework: ../../crates/postkey-ffi/build/PostkeyCore.xcframework
+        embed: false
+    settings:
+      base:
+        SWIFT_VERSION: "5.0"
+        DEFINES_MODULE: YES
+
+  Postkey:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Sources
+      - path: Resources/Assets.xcassets
+      - path: Resources/PostkeySmartAccountCreationCode.hex
+        buildPhase: resources
+    dependencies:
+      - target: PostkeyCore
+      - framework: ../../crates/postkey-ffi/build/PostkeyCore.xcframework
+        embed: false
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Postkey
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        LSRequiresIPhoneOS: true
+        NSFaceIDUsageDescription: "Postkey requires Face ID for every on-chain transaction approval and hardware-protected spending key operation."
+        NSCameraUsageDescription: "Postkey uses the camera to scan pairing QR codes from your Postkey admin CLI and recipient wallet addresses."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+          NSAllowsLocalNetworking: false
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UILaunchScreen:
+          UIColorName: AccentColor
+        UIRequiredDeviceCapabilities:
+          - arm64
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_NAME: Postkey
+        PRODUCT_BUNDLE_IDENTIFIER: org.postkey.wallet
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        INFOPLIST_FILE: Resources/Info.plist
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        SWIFT_EMIT_LOC_STRINGS: YES
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Resources/Postkey.entitlements
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG POSTKEY_CORE_FFI_LINKED"
+        Release:
+          CODE_SIGN_ENTITLEMENTS: Resources/PostkeyRelease.entitlements
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "POSTKEY_CORE_FFI_LINKED"
+    # NOTE: Intentionally NO Notification Service Extension (NSE).
+    # Per DESIGN.md §2 & §8.2, pushes carry zero sensitive transaction payloads
+    # and the inbox is strictly pull/WS-first.
+
+  PostkeyTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests
+    dependencies:
+      - target: Postkey
+    settings:
+      base:
+        PRODUCT_NAME: PostkeyTests
+        PRODUCT_BUNDLE_IDENTIFIER: org.postkey.wallet.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Postkey.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Postkey"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "DEBUG TESTING POSTKEY_CORE_FFI_LINKED"
+
+schemes:
+  Postkey:
+    build:
+      targets:
+        Postkey: all
+        PostkeyTests: [test]
+    run:
+      config: Debug
+    test:
+      config: Debug
+      gatherCoverageData: false
+      targets:
+        - name: PostkeyTests
+    archive:
+      config: Release

@@ -158,8 +158,9 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)
 
-    // Hardware BiometricPrompt + CryptoObject
+    // Hardware BiometricPrompt + CryptoObject (override transitive fragment:1.1.0 for 32-bit ActivityResultRegistry requestCodes)
     implementation(libs.androidx.biometric)
+    implementation(libs.androidx.fragment)
 
     // CameraX + pure-JVM ZXing for QR pairing scan & offline Receive QR generation
     implementation(libs.androidx.camera.core)
