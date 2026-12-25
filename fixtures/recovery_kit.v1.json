@@ -1,0 +1,29 @@
+{
+  "adversarial_tampered_kdf_aad_kit": {
+    "ciphertext_b64u": "lFyM3aVMqzCwQFwXUPVGeUtnCOEzBmh-77yIIuus7Tl_R7gSsOQ5SHUlBvCtYsWb4aR-v6LVHgSQFngSZz5gov98dEYlD0yrJQ3Mi2TZu2Nj396h6OHWNgkoVGSUYd_Uz_UiNMyY",
+    "format": "postkey-recovery/v1",
+    "kdf": "argon2id",
+    "m_cost_kib": 65536,
+    "nonce_b64u": "zOiB4N2fOihUYS_o",
+    "p_cost": 4,
+    "pocket_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+    "pocket_mode": "eoa",
+    "salt_b64u": "VPOOAkmYaZ_7J3P_EqTdnM4eYTX5q10NRN_UU_HatTs",
+    "t_cost": 4
+  },
+  "expected_pocket_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+  "passphrase": "postkey-fixture-offline-recovery-2026",
+  "schema_version": "postkey-fixture-recovery/v1",
+  "valid_recovery_kit": {
+    "ciphertext_b64u": "lFyM3aVMqzCwQFwXUPVGeUtnCOEzBmh-77yIIuus7Tl_R7gSsOQ5SHUlBvCtYsWb4aR-v6LVHgSQFngSZz5gov98dEYlD0yrJQ3Mi2TZu2Nj396h6OHWNgkoVGSUYd_Uz_UiNMyY",
+    "format": "postkey-recovery/v1",
+    "kdf": "argon2id",
+    "m_cost_kib": 65536,
+    "nonce_b64u": "zOiB4N2fOihUYS_o",
+    "p_cost": 4,
+    "pocket_address": "0x9858EfFD232B4033E47d90003D41EC34EcaEda94",
+    "pocket_mode": "eoa",
+    "salt_b64u": "VPOOAkmYaZ_7J3P_EqTdnM4eYTX5q10NRN_UU_HatTs",
+    "t_cost": 3
+  }
+}

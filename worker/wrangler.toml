@@ -1,0 +1,29 @@
+name = "postkey-worker"
+main = "src/index.ts"
+compatibility_date = "2026-10-01"
+compatibility_flags = ["nodejs_compat", "webcrypto_modern_algorithms"]
+
+[vars]
+WORKER_ID = "postkey-local-dev"
+DCR_ENABLED = "false"
+APNS_USE_SANDBOX = "true"
+BASE_SEPOLIA_RPC_URL = "https://sepolia.base.org"
+ARBITRUM_SEPOLIA_RPC_URL = "https://sepolia-rollup.arbitrum.io/rpc"
+BASE_MAINNET_RPC_URL = "https://mainnet.base.org"
+ARBITRUM_MAINNET_RPC_URL = "https://arb1.arbitrum.io/rpc"
+ZEROX_API_BASE_URL = "https://api.0x.org"
+GOPLUS_API_BASE_URL = "https://api.gopluslabs.io"
+MAX_DAILY_USD_MICROS = "1000000000"
+FINALITY_CONFIRMATIONS = "5"
+
+[[kv_namespaces]]
+binding = "OAUTH_KV"
+id = "00000000000000000000000000000000"
+
+[[durable_objects.bindings]]
+name = "WALLET_COORDINATOR"
+class_name = "WalletCoordinatorDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["WalletCoordinatorDO"]

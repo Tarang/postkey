@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Postkey</string>
+    <string name="notification_channel_approvals_name">Approval Requests</string>
+    <string name="notification_channel_approvals_desc">Generic alerts when a new Postkey approval request is ready to review in the app.</string>
+    <string name="notification_generic_title">Postkey</string>
+    <string name="notification_generic_body">New Postkey approval request</string>
+</resources>

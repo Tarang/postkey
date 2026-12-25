@@ -1,0 +1,238 @@
+name: Postkey CI & Release
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Rust Core, Policy, EVM, Signer, FFI & CLI (Privilege Separation Verified)
+  # ---------------------------------------------------------------------------
+  rust:
+    name: Rust Workspace & Privilege Separation
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+          components: clippy, rustfmt
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: Enforce privilege separation (postkey-cli must NOT depend on postkey-signer)
+        run: |
+          if grep -q "postkey-signer" crates/postkey-cli/Cargo.toml; then
+            echo "ERROR: postkey-cli Cargo.toml references postkey-signer!"
+            exit 1
+          fi
+          if cargo tree -p postkey-cli | grep -q "postkey-signer"; then
+            echo "ERROR: postkey-signer found in postkey-cli dependency tree!"
+            exit 1
+          fi
+          echo "OK: postkey-cli has zero dependency on postkey-signer."
+
+      - name: Clippy lint check
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run full Rust test suite
+        run: cargo test --workspace --all-targets
+
+  # ---------------------------------------------------------------------------
+  # 2. Cloudflare Worker & SEP-1865 MCP App Widget
+  # ---------------------------------------------------------------------------
+  worker-and-widget:
+    name: Worker & SEP-1865 Widget
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Build, typecheck, test & verify SEP-1865 widget
+        working-directory: widget
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm run build
+          pnpm test
+          test -f dist/index.html || { echo "ERROR: Expected widget/dist/index.html not produced"; exit 1; }
+          grep -q "connect-src 'none'" dist/index.html || { echo "ERROR: Missing strict CSP connect-src 'none' in widget/dist/index.html"; exit 1; }
+
+      - name: Typecheck & test Cloudflare Worker
+        working-directory: worker
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
+
+  # ---------------------------------------------------------------------------
+  # 3. Smart Contracts (Foundry: Osaka EIP-7951 + Cancun Pure-Solidity Fallback)
+  # ---------------------------------------------------------------------------
+  contracts:
+    name: Smart Contracts (Foundry Osaka + Cancun)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Foundry toolchain
+        uses: foundry-rs/foundry-toolchain@dba66c27052e63476d886f22216e119ba7e615bf # v1.9.2
+        with:
+          version: v1.11.0
+
+      - name: Build contracts & check bytecode sizes
+        working-directory: contracts
+        run: forge build --sizes
+
+      - name: Run adversarial & fuzz tests (Osaka — live 0x0100 P-256 precompile)
+        working-directory: contracts
+        run: forge test --profile ci --hardfork osaka -vv
+
+      - name: Run adversarial & fuzz tests (Cancun — pure-Solidity P-256 fallback)
+        working-directory: contracts
+        run: forge test --profile ci --hardfork cancun -vv
+
+  # ---------------------------------------------------------------------------
+  # 4. Android App & 16 KB Page-Size Compliance Check
+  # ---------------------------------------------------------------------------
+  android:
+    name: Android Build, Tests & 16KB Page-Size Check
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Verify 16 KB ELF page-size configuration
+        run: |
+          grep -q "useLegacyPackaging = false" apps/android/app/build.gradle.kts || {
+            echo "ERROR: apps/android/app/build.gradle.kts must set useLegacyPackaging = false for 16 KB alignment"
+            exit 1
+          }
+          if [ -f scripts/build-mobile-bindings.sh ]; then
+            grep -q "max-page-size=16384" scripts/build-mobile-bindings.sh || {
+              echo "ERROR: scripts/build-mobile-bindings.sh must link Android .so with -z max-page-size=16384"
+              exit 1
+            }
+          fi
+          # Verify ELF LOAD segment alignment (0x4000 = 16 KB) on any built arm64-v8a .so libraries
+          find apps/android -name "*.so" -print0 | while IFS= read -r -d '' sofile; do
+            echo "Checking 16 KB ELF LOAD alignment on $sofile"
+            readelf -lW "$sofile" | awk '/LOAD/ { if ($NF != "0x4000" && $NF != "0x10000") { print "ERROR: Bad p_align " $NF; exit 1 } }'
+          done
+          echo "OK: Android 16 KB page-size configuration verified."
+
+      - name: Run Android Gradle unit tests
+        working-directory: apps/android
+        run: |
+          if [ -x ./gradlew ]; then
+            ./gradlew testDebugUnitTest --no-daemon
+          else
+            gradle testDebugUnitTest --no-daemon
+          fi
+
+  # ---------------------------------------------------------------------------
+  # 5. iOS Project Generation, Policy Checks & Swift Syntax Verification
+  # ---------------------------------------------------------------------------
+  ios:
+    name: iOS Project & Swift Checks
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install xcodegen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project & verify security invariants
+        working-directory: apps/ios
+        run: |
+          xcodegen generate --spec project.yml
+          # Verify NO Notification Service Extension (NSE) target exists in project.yml
+          if grep -qi "NotificationServiceExtension\|com.apple.usernotifications.service" project.yml; then
+            echo "ERROR: iOS project must NOT include a Notification Service Extension in v1"
+            exit 1
+          fi
+          # Verify every Swift file parses cleanly
+          find . -name "*.swift" -not -path "./.build/*" -print0 | xargs -0 -n1 swiftc -parse
+          echo "OK: xcodegen generation and Swift syntax checks passed."
+
+  # ---------------------------------------------------------------------------
+  # 6. Tagged Release Job (Runs ONLY on v* tags after all CI checks succeed)
+  # ---------------------------------------------------------------------------
+  release:
+    name: Build Release Artifacts
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [rust, worker-and-widget, contracts, android, ios]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Build release CLI & SEP-1865 widget bundle
+        run: |
+          cargo build --release -p postkey-cli
+          pnpm --dir widget install --frozen-lockfile
+          pnpm --dir widget run build
+          test -f widget/dist/index.html || { echo "ERROR: Missing widget/dist/index.html"; exit 1; }
+          grep -q "connect-src 'none'" widget/dist/index.html || { echo "ERROR: Missing strict CSP connect-src 'none'"; exit 1; }
+          mkdir -p release-dist
+          cp target/release/postkey release-dist/postkey-linux-x86_64
+          cp -r widget/dist release-dist/widget
+          cp -r contracts/abi release-dist/contracts-abi
+          (cd release-dist && sha256sum postkey-linux-x86_64 > SHA256SUMS.txt)
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: postkey-${{ github.ref_name }}
+          path: release-dist/
+          if-no-files-found: error

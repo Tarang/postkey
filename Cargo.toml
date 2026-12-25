@@ -1,0 +1,84 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/postkey-types",
+    "crates/postkey-evm",
+    "crates/postkey-policy",
+    "crates/postkey-signer",
+    "crates/postkey-ffi",
+    "crates/postkey-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+rust-version = "1.82"
+
+[workspace.dependencies]
+# Serialization & errors
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+ciborium = "0.2.2"
+thiserror = "2.0"
+hex = "0.4"
+base64 = "0.23"
+
+# Math & EVM primitives
+ruint = { version = "1.12", features = ["serde"] }
+alloy-rlp = "0.3"
+tiny-keccak = { version = "2.0", features = ["keccak"] }
+
+# Policy text security
+unicode-normalization = "0.1"
+unicode_skeleton = "0.1"
+
+# Cryptography (used strictly in postkey-signer / verification)
+sha2 = "0.11"
+sha3 = "0.12"
+hmac = "0.13"
+hkdf = "0.13"
+aes-gcm = "0.11"
+argon2 = "0.6"
+k256 = { version = "0.14", features = ["ecdsa", "arithmetic"] }
+p256 = { version = "0.14", features = ["ecdsa", "arithmetic"] }
+ed25519-dalek = { version = "3.0", features = ["rand_core", "zeroize"] }
+x25519-dalek = { version = "3.0", features = ["static_secrets", "zeroize"] }
+ml-kem = "0.3"
+ml-dsa = "0.1"
+bip39 = { version = "3.0", features = ["zeroize"] }
+zeroize = { version = "1.8", features = ["derive"] }
+rand = "0.10"
+rand_core = "0.10"
+getrandom = "0.4"
+
+# UniFFI (0.28: fast compile, mature Swift + Kotlin codegen)
+uniffi = "0.28"
+
+# CLI
+clap = { version = "4.5", features = ["derive", "env"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+keyring = "3.6"
+
+# Internal crates
+postkey-types = { path = "crates/postkey-types" }
+postkey-evm = { path = "crates/postkey-evm" }
+postkey-policy = { path = "crates/postkey-policy" }
+postkey-signer = { path = "crates/postkey-signer" }
+
+# Optimize heavy crypto primitives in dev/test builds so 64 MiB Argon2id and ML-DSA/ML-KEM run fast
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.ml-kem]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.aes-gcm]
+opt-level = 3

@@ -1,0 +1,27 @@
+{
+  "name": "@postkey/widget",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/bundle.mjs",
+  "types": "./dist/bundle.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/bundle.d.ts",
+      "default": "./dist/bundle.mjs"
+    }
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/jsdom": "^21.1.7",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "jsdom": "^26.1.0",
+    "typescript": "^5.8.2",
+    "vitest": "^4.1.0"
+  }
+}

@@ -1,0 +1,329 @@
+{
+  "address_poisoning_report": {
+    "candidate": "0xAbcd999999999999999999999999999999999876",
+    "chunked_address": {
+      "chunks": [
+        {
+          "highlighted": false,
+          "index": 0,
+          "text": "Abcd"
+        },
+        {
+          "highlighted": false,
+          "index": 1,
+          "text": "9999"
+        },
+        {
+          "highlighted": true,
+          "index": 2,
+          "text": "9999"
+        },
+        {
+          "highlighted": true,
+          "index": 3,
+          "text": "9999"
+        },
+        {
+          "highlighted": true,
+          "index": 4,
+          "text": "9999"
+        },
+        {
+          "highlighted": true,
+          "index": 5,
+          "text": "9999"
+        },
+        {
+          "highlighted": true,
+          "index": 6,
+          "text": "9999"
+        },
+        {
+          "highlighted": true,
+          "index": 7,
+          "text": "9999"
+        },
+        {
+          "highlighted": false,
+          "index": 8,
+          "text": "9999"
+        },
+        {
+          "highlighted": false,
+          "index": 9,
+          "text": "9876"
+        }
+      ],
+      "full_checksum_address": "0xAbcd999999999999999999999999999999999876",
+      "middle_highlight_range_end": 32,
+      "middle_highlight_range_start": 8,
+      "prefix": "0x",
+      "verification_hint": "Verify the highlighted MIDDLE characters of the full address — attackers grind matching first and last digits."
+    },
+    "homoglyph_or_confusable_name": true,
+    "is_known_trusted": false,
+    "is_new_recipient": true,
+    "name_issues": [
+      "Contains non-ASCII Unicode characters (homoglyph spoofing risk)",
+      "Unicode confusable lookalike of saved contact ENS `vitalik.eth`"
+    ],
+    "poisoning_alert": {
+      "matched_label": "Own External Vault",
+      "matched_source": "EXTERNAL_VAULT",
+      "matched_trusted_address": "0xabcD1234567890ABCDeF1234567890ABcDEf9876",
+      "matching_prefix_nibbles": 4,
+      "matching_suffix_nibbles": 4,
+      "message": "POSSIBLE ADDRESS POISONING: matches first 4 and last 4 hex chars of trusted address 0xabcD1234567890ABCDeF1234567890ABcDEf9876 (Own External Vault), but MIDDLE characters differ!",
+      "severity": "HIGH"
+    },
+    "trusted_label": null,
+    "trusted_source": null
+  },
+  "middle_highlight_chunked_address": {
+    "chunks": [
+      {
+        "highlighted": false,
+        "index": 0,
+        "text": "Abcd"
+      },
+      {
+        "highlighted": false,
+        "index": 1,
+        "text": "9999"
+      },
+      {
+        "highlighted": true,
+        "index": 2,
+        "text": "9999"
+      },
+      {
+        "highlighted": true,
+        "index": 3,
+        "text": "9999"
+      },
+      {
+        "highlighted": true,
+        "index": 4,
+        "text": "9999"
+      },
+      {
+        "highlighted": true,
+        "index": 5,
+        "text": "9999"
+      },
+      {
+        "highlighted": true,
+        "index": 6,
+        "text": "9999"
+      },
+      {
+        "highlighted": true,
+        "index": 7,
+        "text": "9999"
+      },
+      {
+        "highlighted": false,
+        "index": 8,
+        "text": "9999"
+      },
+      {
+        "highlighted": false,
+        "index": 9,
+        "text": "9876"
+      }
+    ],
+    "full_checksum_address": "0xAbcd999999999999999999999999999999999876",
+    "middle_highlight_range_end": 32,
+    "middle_highlight_range_start": 8,
+    "prefix": "0x",
+    "verification_hint": "Verify the highlighted MIDDLE characters of the full address — attackers grind matching first and last digits."
+  },
+  "offline_frozen_clear_signing_display": {
+    "estimated_checks": {
+      "block_reasons": [
+        {
+          "code": "PANIC_FREEZE_ACTIVE",
+          "pending_broadcast_count": 1,
+          "reason": "Offline panic test"
+        }
+      ],
+      "can_sign": false,
+      "counterparty": {
+        "age_days": 10,
+        "contract_verified": null,
+        "is_contract": false,
+        "is_known_trusted": false,
+        "is_new_recipient": true
+      },
+      "friction_level": "HARD_BLOCKED",
+      "poisoning_report": {
+        "candidate": "0x1111111111111111111111111111111111111111",
+        "chunked_address": {
+          "chunks": [
+            {
+              "highlighted": false,
+              "index": 0,
+              "text": "1111"
+            },
+            {
+              "highlighted": false,
+              "index": 1,
+              "text": "1111"
+            },
+            {
+              "highlighted": true,
+              "index": 2,
+              "text": "1111"
+            },
+            {
+              "highlighted": true,
+              "index": 3,
+              "text": "1111"
+            },
+            {
+              "highlighted": true,
+              "index": 4,
+              "text": "1111"
+            },
+            {
+              "highlighted": true,
+              "index": 5,
+              "text": "1111"
+            },
+            {
+              "highlighted": true,
+              "index": 6,
+              "text": "1111"
+            },
+            {
+              "highlighted": true,
+              "index": 7,
+              "text": "1111"
+            },
+            {
+              "highlighted": false,
+              "index": 8,
+              "text": "1111"
+            },
+            {
+              "highlighted": false,
+              "index": 9,
+              "text": "1111"
+            }
+          ],
+          "full_checksum_address": "0x1111111111111111111111111111111111111111",
+          "middle_highlight_range_end": 32,
+          "middle_highlight_range_start": 8,
+          "prefix": "0x",
+          "verification_hint": "Verify the highlighted MIDDLE characters of the full address — attackers grind matching first and last digits."
+        },
+        "homoglyph_or_confusable_name": false,
+        "is_known_trusted": false,
+        "is_new_recipient": true,
+        "name_issues": [],
+        "poisoning_alert": null,
+        "trusted_label": null,
+        "trusted_source": null
+      },
+      "price_sanity_status": "NOT_APPLICABLE",
+      "residual_freeze_warning": "Wallet is frozen for new approvals, but 1 already-broadcast transaction(s) remain pending on-chain and require manual nonce replacement to cancel.",
+      "simulation_balance_diff": "-25 USDC",
+      "simulation_block_ref": "0xblock1",
+      "warnings": [
+        "RESIDUAL_PENDING_TRANSACTIONS_ON_FREEZE",
+        "NEW_RECIPIENT"
+      ]
+    },
+    "guaranteed_constraints": {
+      "action_label": "Send USDC",
+      "amount_in_atomic": "25000000",
+      "amount_in_formatted": "25",
+      "asset_in_id": "eip155:84532/erc20:0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "asset_in_symbol": "USDC",
+      "asset_out_id": null,
+      "asset_out_symbol": null,
+      "chain_id": 84532,
+      "chain_name": "Base Sepolia",
+      "deadline_unix": null,
+      "estimated_l1_data_fee_formatted": "0.00000000000005 ETH",
+      "exact_approval_enforced": true,
+      "max_total_fee_native_atomic": "130000050000",
+      "max_total_fee_native_formatted": "0.00000013000005 ETH",
+      "minimum_out_atomic": null,
+      "minimum_out_formatted": null,
+      "nonce": "0",
+      "recipient_address": "0x1111111111111111111111111111111111111111",
+      "recipient_chunked": {
+        "chunks": [
+          {
+            "highlighted": false,
+            "index": 0,
+            "text": "1111"
+          },
+          {
+            "highlighted": false,
+            "index": 1,
+            "text": "1111"
+          },
+          {
+            "highlighted": true,
+            "index": 2,
+            "text": "1111"
+          },
+          {
+            "highlighted": true,
+            "index": 3,
+            "text": "1111"
+          },
+          {
+            "highlighted": true,
+            "index": 4,
+            "text": "1111"
+          },
+          {
+            "highlighted": true,
+            "index": 5,
+            "text": "1111"
+          },
+          {
+            "highlighted": true,
+            "index": 6,
+            "text": "1111"
+          },
+          {
+            "highlighted": true,
+            "index": 7,
+            "text": "1111"
+          },
+          {
+            "highlighted": false,
+            "index": 8,
+            "text": "1111"
+          },
+          {
+            "highlighted": false,
+            "index": 9,
+            "text": "1111"
+          }
+        ],
+        "full_checksum_address": "0x1111111111111111111111111111111111111111",
+        "middle_highlight_range_end": 32,
+        "middle_highlight_range_start": 8,
+        "prefix": "0x",
+        "verification_hint": "Verify the highlighted MIDDLE characters of the full address — attackers grind matching first and last digits."
+      },
+      "recipient_label": "New Unsaved Address",
+      "swap_adapter_id": null,
+      "swap_guard_enforced": false
+    },
+    "untrusted_context": {
+      "agent_id": "grok-bot",
+      "agent_name_sanitized": "Grok",
+      "collapsed_by_default": true,
+      "is_security_badge": false,
+      "request_code": "74-FOX-BLUE",
+      "stated_reason_sanitized": "Pay invoice SPOOF"
+    }
+  },
+  "schema_version": "postkey-fixture-adversarial-policy/v1"
+}

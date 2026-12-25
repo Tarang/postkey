@@ -1,0 +1,296 @@
+{
+  "schema_version": "postkey-registry/v1",
+  "registry_version": 1,
+  "issued_at": 1770000000,
+  "chains": [
+    {
+      "chain_id": 8453,
+      "slug": "base",
+      "name": "Base",
+      "is_testnet": false,
+      "native_asset_id": "eip155:8453/slip44:60",
+      "explorer_tx_url_template": "https://basescan.org/tx/{tx_hash}",
+      "entry_point_v07": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+      "max_total_fee_native_wei": "20000000000000000"
+    },
+    {
+      "chain_id": 42161,
+      "slug": "arbitrum",
+      "name": "Arbitrum One",
+      "is_testnet": false,
+      "native_asset_id": "eip155:42161/slip44:60",
+      "explorer_tx_url_template": "https://arbiscan.io/tx/{tx_hash}",
+      "entry_point_v07": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+      "max_total_fee_native_wei": "20000000000000000"
+    },
+    {
+      "chain_id": 84532,
+      "slug": "base-sepolia",
+      "name": "Base Sepolia",
+      "is_testnet": true,
+      "native_asset_id": "eip155:84532/slip44:60",
+      "explorer_tx_url_template": "https://sepolia.basescan.org/tx/{tx_hash}",
+      "entry_point_v07": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+      "max_total_fee_native_wei": "20000000000000000"
+    },
+    {
+      "chain_id": 421614,
+      "slug": "arbitrum-sepolia",
+      "name": "Arbitrum Sepolia",
+      "is_testnet": true,
+      "native_asset_id": "eip155:421614/slip44:60",
+      "explorer_tx_url_template": "https://sepolia.arbiscan.io/tx/{tx_hash}",
+      "entry_point_v07": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+      "max_total_fee_native_wei": "20000000000000000"
+    },
+    {
+      "chain_id": 1,
+      "slug": "ethereum",
+      "name": "Ethereum",
+      "is_testnet": false,
+      "native_asset_id": "eip155:1/slip44:60",
+      "explorer_tx_url_template": "https://etherscan.io/tx/{tx_hash}",
+      "entry_point_v07": "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+      "max_total_fee_native_wei": "50000000000000000"
+    }
+  ],
+  "tokens": [
+    {
+      "asset_id": "eip155:8453/slip44:60",
+      "chain_id": 8453,
+      "contract": null,
+      "decimals": 18,
+      "symbol": "ETH",
+      "name": "Ether",
+      "issuer": "Ethereum",
+      "representation": "native",
+      "transfer_profile": "native"
+    },
+    {
+      "asset_id": "eip155:8453/erc20:0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "chain_id": 8453,
+      "contract": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
+      "decimals": 6,
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "issuer": "Circle",
+      "representation": "native",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:8453/erc20:0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA",
+      "chain_id": 8453,
+      "contract": "0xd9aAEc86B65D86f6A7B5B1b0c42FFA531710b6CA",
+      "decimals": 6,
+      "symbol": "USDC.e",
+      "name": "USD Base Coin (Bridged)",
+      "issuer": "Coinbase Bridge",
+      "representation": "bridged",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:8453/erc20:0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2",
+      "chain_id": 8453,
+      "contract": "0xfde4C96c8593536E31F229EA8f37b2ADa2699bb2",
+      "decimals": 6,
+      "symbol": "USDT",
+      "name": "Tether USD (Bridged)",
+      "issuer": "Tether / Superchain Bridge",
+      "representation": "bridged",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:42161/slip44:60",
+      "chain_id": 42161,
+      "contract": null,
+      "decimals": 18,
+      "symbol": "ETH",
+      "name": "Ether",
+      "issuer": "Ethereum",
+      "representation": "native",
+      "transfer_profile": "native"
+    },
+    {
+      "asset_id": "eip155:42161/erc20:0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+      "chain_id": 42161,
+      "contract": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",
+      "decimals": 6,
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "issuer": "Circle",
+      "representation": "native",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:42161/erc20:0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8",
+      "chain_id": 42161,
+      "contract": "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8",
+      "decimals": 6,
+      "symbol": "USDC.e",
+      "name": "Bridged USD Coin (Arb1)",
+      "issuer": "Arbitrum Bridge",
+      "representation": "bridged",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:42161/erc20:0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+      "chain_id": 42161,
+      "contract": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+      "decimals": 6,
+      "symbol": "USDT0",
+      "name": "Tether USD (USDT0 Omnichain)",
+      "issuer": "Tether / LayerZero OFT",
+      "representation": "omnichain",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:84532/slip44:60",
+      "chain_id": 84532,
+      "contract": null,
+      "decimals": 18,
+      "symbol": "ETH",
+      "name": "Sepolia Ether",
+      "issuer": "Ethereum",
+      "representation": "native",
+      "transfer_profile": "native"
+    },
+    {
+      "asset_id": "eip155:84532/erc20:0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "chain_id": 84532,
+      "contract": "0x036CbD53842c5426634e7929541eC2318f3dCF7e",
+      "decimals": 6,
+      "symbol": "USDC",
+      "name": "USD Coin (Base Sepolia)",
+      "issuer": "Circle",
+      "representation": "native",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:84532/erc20:0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+      "chain_id": 84532,
+      "contract": "0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238",
+      "decimals": 6,
+      "symbol": "USDT",
+      "name": "Testnet Tether USD (Base Sepolia)",
+      "issuer": "Testnet Bridge",
+      "representation": "bridged",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:421614/slip44:60",
+      "chain_id": 421614,
+      "contract": null,
+      "decimals": 18,
+      "symbol": "ETH",
+      "name": "Sepolia Ether",
+      "issuer": "Ethereum",
+      "representation": "native",
+      "transfer_profile": "native"
+    },
+    {
+      "asset_id": "eip155:421614/erc20:0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
+      "chain_id": 421614,
+      "contract": "0x75faf114eafb1BDbe2F0316DF893fd58CE46AA4d",
+      "decimals": 6,
+      "symbol": "USDC",
+      "name": "USD Coin (Arbitrum Sepolia)",
+      "issuer": "Circle",
+      "representation": "native",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:421614/erc20:0xb1D4538B4571d411F07960EF2838Ce337FE1E80E",
+      "chain_id": 421614,
+      "contract": "0xb1D4538B4571d411F07960EF2838Ce337FE1E80E",
+      "decimals": 6,
+      "symbol": "USDT0",
+      "name": "Testnet USDT0 (Arbitrum Sepolia)",
+      "issuer": "Testnet OFT",
+      "representation": "omnichain",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:1/slip44:60",
+      "chain_id": 1,
+      "contract": null,
+      "decimals": 18,
+      "symbol": "ETH",
+      "name": "Ether",
+      "issuer": "Ethereum",
+      "representation": "native",
+      "transfer_profile": "native"
+    },
+    {
+      "asset_id": "eip155:1/erc20:0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+      "chain_id": 1,
+      "contract": "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
+      "decimals": 6,
+      "symbol": "USDC",
+      "name": "USD Coin",
+      "issuer": "Circle",
+      "representation": "native",
+      "transfer_profile": "standard"
+    },
+    {
+      "asset_id": "eip155:1/erc20:0xdAC17F958D2ee523a2206206994597C13D831ec7",
+      "chain_id": 1,
+      "contract": "0xdAC17F958D2ee523a2206206994597C13D831ec7",
+      "decimals": 6,
+      "symbol": "USDT",
+      "name": "Tether USD (Legacy)",
+      "issuer": "Tether",
+      "representation": "native",
+      "transfer_profile": "usdt_legacy"
+    }
+  ],
+  "approved_swap_adapters": [
+    {
+      "adapter_id": "zeroex-v2-base",
+      "protocol": "zero_ex_v2",
+      "chain_id": 8453,
+      "router_address": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "allowance_target": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "swap_guard": null
+    },
+    {
+      "adapter_id": "zeroex-v2-arbitrum",
+      "protocol": "zero_ex_v2",
+      "chain_id": 42161,
+      "router_address": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "allowance_target": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "swap_guard": null
+    },
+    {
+      "adapter_id": "zeroex-v2-base-sepolia",
+      "protocol": "zero_ex_v2",
+      "chain_id": 84532,
+      "router_address": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "allowance_target": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "swap_guard": null
+    },
+    {
+      "adapter_id": "zeroex-v2-arbitrum-sepolia",
+      "protocol": "zero_ex_v2",
+      "chain_id": 421614,
+      "router_address": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "allowance_target": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "swap_guard": null
+    },
+    {
+      "adapter_id": "zeroex-v2-ethereum",
+      "protocol": "zero_ex_v2",
+      "chain_id": 1,
+      "router_address": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "allowance_target": "0x0000000000001fF3684f28c67538d4D072C22734",
+      "swap_guard": null
+    }
+  ],
+  "signer_public_key": {
+    "ed25519_hex": "203e0f5865ba32cb50c99ce467f73e49b0bdef38d22b71b7c98b2b0f56ba966f",
+    "ml_dsa_65_hex": "495c975bf3387730aba98cc2b1c99e5aaec9d1eb32f03108554009a979a54b3f89ca120f29896308af8a987da70627c0510d9fa87704b18af81627ecbd68703ce23c0871b5b741e6bdb09381e4092b7878c53dc3c55d02e644a5db516415d4b1c3ae274ec87c6ce3bbba5031606aab598a5e628e667c1df24352fb3a6d2d723ea6a81fb1ad94f3a8373c327c7d009fbfc822744537e87630285ba8b0b7add62c8c1686187b5026fe51a43ba56030bf7d1e7d2e70a61d60345dcdd4f14bb999105ce11e97850ef2efee05c0c455fd062d76c81e03a7cdff07d3bedf74f509da6a03fac03e2c3953d1f092f85f788dee55c5bfdb976613bd43fb313c672bf03e2c4d16d7b98c70340929e358e59a8cc38a5fff082f3662d0bf3c805c3284778a5ccce827d049fd28deffdf717b6b250afaed533ca40ebacfd79838af5d76b782c0bad233db9065a4c43bd0f259d92a749236ec0a1293024b447fce4a36226986a6dbc536d6cee70c3475d2280a6c81c7168470a04717edc297ef853f4829aee15b0ab9eefb059f4c8881e9d18ae0c17cb4d5f4cfec7d7e5fb6c9b8ffa3f989834ed12b2f6eed0308699409beeba6dd17c935149dbeb0090730020cdce4399960519f59dd4edab3bbe251a7f4babab04484d7ad2368ba6d55a99a992f75a2b15f42e08849724d826cc818c6f687f62c9a1985f4a0a000ee830b16623b7c01d77b80c619f591cfc44f4acb3e0155601a1daeb24405d86b1173367e07e7c221c1e867f503394be0f5fa30b7daab3736de681e805e3464a70bdbec6778856187eb6a2a0ed72f9b33cd73bf1dd8b66f790ae7daecffc1c157034e4ec8b1900566c746a5105a0eea4e71569ee1c21d61fedcd5b9acbdc1ee6ee994cb193ca9e3a40154826cf684a8d3179a4468cfd8b79d1a334126fddfa118b5dfb571fbb85dcdab21d26a1ce5c32b4702d6f7d3c97afe36d1964c924b52720dd17eaf845d2566e9afb1a086164307e78ecb606585d8ca9f50f58003bac8aa06ec7e089ba97896f5211c89b14eddfeda53b41450342c73cbff5518346e0ed4516589d9b92dfebe82b4ca542c8892d483e90094f29a077574c9c822df5f7bf65e02ca1394baa98e8c03f956cc10b214f108d05ee38f939aff6ef2ebaec2620cdc4b1ebdc8176eca88f95ea2e5541fcbb23e57ab9d6319f34d188800edd024059f86b98b695cd3a2a91094eb17bc9d9984cbabf8e2128f76295afc05e26b69ce43bca1ee0802a28ee6bc03aef193f15025c24d0bb57afbb1f746701252c948e9564284106e035829d7c9c0f346082dfc329e0e2d6779767030f49d203d08b21b8cb2a26d19639e64d7fa3070466b0de4cac1503abf1fe98d6ce26e4fe7ca2dfcf7126a153e497d24562495013d564ebc83a30cf78fe15de30d78360ca2c693920532badf0b1d437aa8014d10306c1165af895365931b23254e83291f10c372956bc747116513ad8b232756749aa51e2ad752246fb776d00ae590c3c63b2c50eb455c5a40cf62259ec32d8b3a147827aacee407b9b33bfa3c682568d118bb454c90bf40cea201fa229424fe3534a39da2d0142f8df1978f4156c304f6be747fb48f14d2b606b2f789a2173f6eab4e1615ba52927804ae440b093ca46d8dacdaf78a937cf3da3ead3d0ab7423f5cec689b0018d19343678fb91cd2ec4e41a02ac59ea0fa748a14233b3e50fd33e80c377c170a8873d05d39139aeaa3f4dcb98b44dc51be83f65b55a857aba82ad3d34aa37cd4ee02208fd75101aaf186479a14eb04b8a146ecb955cf0bd95a1605c58297b0da51ebaa695d2674f98c714038a91dcf6cbc2fa0036c366a1c7288529643dc9bcc97276310eeac75067812cd8fe95c31e123bb35e7a0480bd8d966acf39738a8d75fb8b0183f4727e1a2e415072dcdfdfc74ad55f52978a5236369e157d8b063216a29aff787f4ebb6c9467c203785021d83a973cffb14c946850e2ed7a963240290d7b48f557480f1a40b2a3dcbb06282882e2aa893a29ec584de28d53a42d3b97173f94d9c4ef00cf98ca2df85fe3f13931e6d57aed8920262ca1687a6c127599982a059c81b9e9af14b3f6560424cfdb5582a97db7fba7e74e4fdd8c751d99864ebe3b2002d3e671fe8bd90a53335ef1c2debe4465816094f57b811e2cbe73560965ad5c98aac84ec2817bbca8b8b42d4fdd021e7597ff735f1ea46e580f0c98be47728172753c39d582ae4456455cb924142d9a3925e886f3cb630954065b4570ec27977be5dabc1a01278580ff5fb8f9b111cea6ba7e7087e05262b51102c4af543a10c8460dab352cbeac90fc7a3282783ed4817fa74b9bdb6c911408d7cb90bd8a4e543f7efe4772bb3efc0c6ea69c4a05a2759c1540b84392f1922814694b4f226c72c2965eefbe74fbb873f4373647ee5d00a5a6d69ad191410e91a165aade7021509cbdb0bcf4cb560b0227aecdc132565724ea1136147bc854b4ca980685205ba9a02c4788cbbc1104e375dcbf5ecae59542bcb859aaabac4dcdb5c525784414ec5c1accb4925b181403a73a57a01fc14bfbefc1a40bcb4fd86ee84cbd237b144427c5686bdc2daf728aaf6ab55652f81830a5b7e9a16284541f0d1c5dbe4ed80be88cbc38a14a37016de41ca06508193fd5ad451822f11340b5909fce67fb726ff5e6a518fe3a186c8e6a71b0e23e88e4635beacfabb23d5eb456805cc82acea5593aacd40b42f1063e96004749422cc9f19fa6d"
+  },
+  "signature": {
+    "suite": "lamps-ed25519-mldsa65-v1",
+    "composite_sig_b64u": "8kQULI9X8suovN9t6hP0B-Muoulb1FBCzMutu3kgkrfr150D5Rwx6NqVsulzckJ0jzehZ8YoTSj5tq382vi3B7-i8XXleHEFDcduKKlcLsMt2xVVtdTQoV9ZGTz_2DWzLF9BxyzWOC8UvmhOQQh0lyTmY0Uxm8MmjBdCqaxAYPjw_rNt_g0UuDGoK-Gusv_eek8DPZgRcg6FtdC4ieShgW0YHhcc5G-UiSHX7PePTU9Ru1N8IK8UFXVkHDjoxl-WC2pDMbu9u032Zj8tUS8gQHLGu-f0zeBeKqjIvhOgLCAWfabLCPicwh3aqiWdpE1deZ8AvWDOt1LjoVzYKSINVlgrOHyZSRTCvwZJ1EE1YM5jDHaORKSFPh5IWG44OUg5owm1kPuDNGIyTiEIISHVRa7fy8MtDeKQ9_dhGI2A4LMpUw5QNgq43imOV53J-6LQ7-qPuk-IsxIrvEihOh0B1OIk0dw844ZslKwChYzI0I0o3Zpk9Qn6RqR4w_M6UlWGmouC0h1xn9rJA6622_q1Up6yLdZ0P1iYfsToxt1JNvO24ikfU9m5CAloYeIJBwlVnu3CTnYredkM_7D688Z6lsYdfkpJO4uXvLtFEHD3HcYbf9JJUhqVJ9nmmbGOoD9W00jizq-oJ-ko4ycqMzstweU-Pap9h4oSRy7c3e2n2VMQkr0Esjaj82K2brHGcQCzUkUetEn6xBA2cPGoHgr1a_zR0AM2wFwwrs4gdBQ8iWEVcmKOVzFETA1oytOs-cxue7jh7thtYr9-epbI7ZBZ01yA_zMFBFug5twcISw20hd72uwYEakWW7KRBlWXRsfHKmM0vh1Gp0T3lrp_cFwaed0hJxnaPV4cq_W-MqodO8Gt79WtEeclRaPMcOTFKzMHrkbJyp-x_BP4COvzBKKScNHh9iVpqEofxhrxQJYp2bmwChTSt5Cmd-gxoo-GkVwTKe_gu0y1XjS-jLpNO1rcBFyzxvjXZOvNpv0_64cPfP7cj1YL7rUsr7ZO_PpN02PlkcsAcO1sQjN6kwHruDxelG4uz2hH-zdyjAHUd-RGYrKuj0RcO_c9M3mQ7pG626kTWPlckPAPNRQat5Qx_qvBj567NhJlSBWU8B_TWQ2LxRT3z9uyjh8LBkkw95grtRanjXKHqervYrrnfkyDfe_44_hEV7xrheI94UlpjAtf-PJGqOlTpElShVWxS1ouVw67DzpQt3NMNYeRCqbLIJUz3WCL3KhFTFVkxFEvYZtH8YsZ4IW5ajLXy0PM7m_IuFIt_GpcgZL70WFDswE2RLfWGwWG0bbn64-do7WhW0j3PvCRq2wTgHvhaBJlzHbKD4A4UOmklDTKLrgjxBBdnanlcfYvpDGoTC5uCp9GcoZCEewPHSfrIcYudHu6v8QXViGnchSLXOIFQkL_WWZyYVZ7d0tU8QiOrM4VD6CLiubUQolVwA86lATjvpmmfQdLSmtJgbvaULizOuCMvr_8gO-vWjwHvxitMEkE9AzJo5wHgiWqRWgJNSOy8f_QMSsK_n2n2rLX4gu2NOmmMOU7Lfzsm-21OENn0vTMQxy-U2B8s7LZmTnhY4uqkPQAAaT4Vv7aUGZB4_G6_irkFG6okWRgqE2prUDgRXZfu6-NBncl4tH5WzRGPg9QkuKC_glB77OUjnWu30T9kxsnbjODHwRUaTs-387mLanhK-BSe14emtcNWVIbRpYN84WM07AAMUfA8z1bAe-_1Fl9liF7t7VgIgpUsGWdMvMR7cxqYyhceDJOyVD1I6sGXOqT9hGMGvUYh6G3ym-zoS6s5ydjsFyoWflgwVkeHoMH6mYaP17kOlblOk5lKxUekV3wcLSgLX40DxRRL1w4Va4TY5pip-_-TPTx-o5pSUkHmMKMqg6RCFSJxjA8opJxdE7-FFv6oVON_yfRBR9BbSRx0q9-XgsUO2BjNf6tjorjckjlFaVEFTRL0OReZu6WW-qs1_xyOoUrhNTfB_3Hac5n9bHxXo0bkXDx-RXd58J_f22khSVS2sdP6rT_hdmv-OU9dsn3SSY4s2vcmanfJ-Kx9IWzOJmn52J1B8dVxBiYbI9I8YxfnIemip1DPoopdODB9jT7Ls_JW6Vb2LWrPJI-aepiPZeVuxVgFkW7EHQDZWyZG5trwdlSQedLikpJU2G8LLWUrA1QaTiZoRtbKevZ2OOH-pc8E6AGAgNPkIGlZsAAAdgieobxDrNdBBrBC1uILDU0hBt58vjacY_6miN4qfu8L8zPtLxGU8DSKzNhd-TN1dZM7pr_gaiiqKdTtEfViBSeiBMeUfb2GKzbnA04S0beR5WyI9LD7LHeA5TORQ_ap6AT9IwdU3SHvdSfbQ8MXOHg_ys4oMNSnteUZ_x8tOcEuD1TovWFbzDeOF0dG7DrIw6P2oCBS2oOCMKT-19ujeYh9VK-QizDmBUZtbenjX7EZKOEgn88MdfWmzIFK4h6Ji4XdO7l8Cw3xPxi8WrZSUaFTo0EicHNiP7xZ5n_Mr0IsIZ_CH0r7JfycrJS6F4L_N8znXsIcR-7xcf3lbufWNJes8xk7Rd7iGE267B1RIOMiC-o_BSfh-aGDfQ-_us66zLCmbYvt1BSJ6pCve3s6H44TOW0Et-TtfdyK4rkjFYaH55HQwl6zoeJbQqNpik4fK3s6Hwu7XhwLZdIcqjVYjHMai6PRvLiuS337ohvAg8FIob8tChTBXOo2cBpTPr_htMV33g4aRH5m0Q8RoWXI3RlNowi7zMOx6HGlt9KbP2KGo5z-fVa-QyVOBtb12L1TuMuzasHB_VbBkm00JGFZwrHcG-OflKKuev6JXVsCve3k7BzKjh8rHmKUKLEGCUsK1Zdyz-Fua9EbNEPh1ZoRYNuzauOurQptYydPxYJXEhtdo25jHGRiGsknn7q7ulcuJlU3p-_HldY18KfF2gdXuuBTDLi_buKizrE7FgYIXkZ_hCytvtNX8Qfutpv6MS4BRHxl_kcLcQpnEC7lbit-1z3xqipxG9nwjHHLcOECx2AJOzTXvLFWJzEBbR_y3HlMrYpjNlrLEr9vTxTrerKn3LTT7ovp-8XBDgsYVCXiMVHWH7jKdfp6xK_bVi-uWOYANkp6_R4oa5OYyTDW2Z_ZXSoZz80mk3jA6Z2HWASRP8FgsWocjZ8u7p3YneYyiUVvatizZAnXEwPwtWRGSPXMK-1pBxkNN5t0n9nRN-KwxDc1V5LcwpBFF1tAtHYuRevDKWHrL4r1EPyQs9jjlH4TDJpP1ncW5WIo8rYdDe80HkoGjRdHbBHBynrTHM9saQTfU1itxKsfDfWMvnJ8nYH-FOtVkOL0F1umw2fKxMBJRNmL-IMk_emC3PB0UAz0GHNXJW-RwbiR-4kf8WTddbx7v72VmYOkogX532XaUsP-z6pcSU6jtf2oCXq5Od40hcJuD7ILm-R0NkzXxEFaYgcmHmjRY_Xy2DZgVGCg_Xet3PrLujSXdGnpIT_aMC6JT024Mj9f0y-qUekAmUS55UzfXXxcMBaBCkwEbgAOZHn9zIPOSc_wFbck9R7It09QfDR0hufJpUYEiMZIxl-UdXujkb3voYmW3Gm-C3nV8sOJVBgKeHuLt-46wJ7oFykyCgCI1_UDq3Gkq2WBYzMPjtYPV2Ax9MenTPO6J-6AwdM2IRn6lcQrMrExR1ao_KUcGjnZsugCvgBoV7UQ-fVy3eYY_7VIO_uSO-dHWXjI0zHyB8NKxOeBHe0ret_LmM7brAcfgLl3cvPvNH2iFtRIrUXsjs6R4JOewXNbJIbDrw7D2Zc_Rxj6nYAQFbGYBkrR3d917fobAmUIQ4W4sntjGi61iVfR512QLtTwTKFpAQT10oY0tP8qHFTBVvRzlyrHtjsVFdCMN2U76NjVRf0Of6noTRq5rkinX7dHPkS5GfRgARC3T-BdPJug2lunpdW2Kp2Siipfik_whai2n-gxG8xHkom0HdTV4SCgd3a2lZAEzXqxGH-2br9shlnu_7ZaE_ue6Lh92eqQluvqHQMJqw4t8xoTN5QS0TmlER1dpkS00uKTdXoQHqQ_wuR1P6PtBlYxHc-HtPD--Eglc9jcOmXIWcOG8OUDctBf6A3P8GRoX40qZ1D75FPnHhxnJ8QptbU-LJz2VvTDx-Dl_PNTn_Jrm7nfzubvNo7fzXXgXTaocCax1FdjcSWJRu1MqQ-9TaB8rtozE3gc5bSBW5Oh7nMtKnyV4fDj2evqGmggBjTrcc6LFfRGwLCncTIYtmR6e-fS9fAwcpmJ2uGSqznVgZG5BWz74siC0_IELAOokN2n3qGr339op9CHBxF5W0Nfyy67rOlCHwhinDLwVIIbGHnWcX10aiiKIlg3z4qAeUu3YSZe1NfzZ7PKjXBvvM8VXadAj5NwIl5YF7vl-gO4z0h-joUyC5EITpWWHCGoOcHgN0MPFBwdswXd6Ow4eoITpjN0OjuWF5tzNXYAAAAAAAAAAAAAAAAAAAAAAAAAAgLERceJA"
+  }
+}

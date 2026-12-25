@@ -1,0 +1,93 @@
+{
+  "invalid_non_canonical_hex": [
+    {
+      "hex": "1805",
+      "name": "non_minimal_int_5"
+    },
+    {
+      "hex": "bfff",
+      "name": "indefinite_length_map"
+    },
+    {
+      "hex": "a2626262f56161626869",
+      "name": "unsorted_map_keys"
+    },
+    {
+      "hex": "a2616101616102",
+      "name": "duplicate_map_keys"
+    },
+    {
+      "hex": "fb3ff8000000000000",
+      "name": "forbidden_float64"
+    },
+    {
+      "hex": "0500",
+      "name": "trailing_garbage_byte"
+    }
+  ],
+  "protocol_version": "postkey/v1",
+  "schema_version": "postkey-fixture-cbor/v1",
+  "valid_vectors": [
+    {
+      "canonical_cbor_hex": "a96274731a69800efb656e6f6e636576626d3975593256664d54497a4e4455324e7a67354d4166646f6d61696e76706f73746b65792f76312f6465766963652d68747470666d6574686f64634745546776657273696f6e6a706f73746b65792f7631696465766963655f69646e6465765f666978747572655f303169776f726b65725f696471776f726b65725f666978747572655f30316b626f64795f7368613235365820abababababababababababababababababababababababababababababababab6e706174685f616e645f717565727978272f76312f6465766963652f6576656e74733f73696e63655f7365713d30266c696d69743d313030",
+      "name": "device_http_transcript_with_query",
+      "value": {
+        "body_sha256": [
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171,
+          171
+        ],
+        "device_id": "dev_fixture_01",
+        "domain": "postkey/v1/device-http",
+        "method": "GET",
+        "nonce": "bm9uY2VfMTIzNDU2Nzg5MA",
+        "path_and_query": "/v1/device/events?since_seq=0&limit=100",
+        "ts": 1770000123,
+        "version": "postkey/v1",
+        "worker_id": "worker_fixture_01"
+      }
+    },
+    {
+      "canonical_cbor_hex": "a766646f6d61696e77706f73746b65792f76312f656e76656c6f70652d6161646776657273696f6e6a706f73746b65792f76316873657175656e636501696465766963655f69646e6465765f666978747572655f303169776f726b65725f696471776f726b65725f666978747572655f30316a657870697265735f61741a698010d86b617070726f76616c5f69646f615f30314b46495854555245303031",
+      "name": "envelope_aad",
+      "value": {
+        "approval_id": "a_01KFIXTURE001",
+        "device_id": "dev_fixture_01",
+        "domain": "postkey/v1/envelope-aad",
+        "expires_at": 1770000600,
+        "sequence": 1,
+        "version": "postkey/v1",
+        "worker_id": "worker_fixture_01"
+      }
+    }
+  ]
+}

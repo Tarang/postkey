@@ -1,0 +1,4 @@
+module PostkeyCoreFFI {
+    header "PostkeyCoreFFI.h"
+    export *
+}

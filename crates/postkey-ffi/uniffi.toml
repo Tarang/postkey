@@ -1,0 +1,8 @@
+[bindings.swift]
+module_name = "PostkeyCore"
+ffi_module_name = "PostkeyCoreFFI"
+cdylib_name = "postkey_ffi"
+
+[bindings.kotlin]
+package_name = "com.postkey.core"
+cdylib_name = "postkey_ffi"

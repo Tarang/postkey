@@ -1,0 +1,31 @@
+[package]
+name = "postkey-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+name = "postkey_ffi"
+
+[features]
+default = []
+bindgen-cli = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen-cli"]
+
+[dependencies]
+base64.workspace = true
+hex.workspace = true
+postkey-evm.workspace = true
+postkey-policy.workspace = true
+postkey-signer.workspace = true
+postkey-types.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uniffi.workspace = true
+zeroize.workspace = true

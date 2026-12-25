@@ -1,0 +1,9 @@
+import {
+  WIDGET_CSP_HEADER,
+  WIDGET_HTML,
+  WIDGET_META_CSP,
+  WIDGET_MIME_TYPE,
+  WIDGET_URI,
+} from "../../../widget/dist/bundle.mjs";
+
+export { WIDGET_CSP_HEADER, WIDGET_HTML, WIDGET_META_CSP, WIDGET_MIME_TYPE, WIDGET_URI };

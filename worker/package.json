@@ -1,0 +1,31 @@
+{
+  "name": "@postkey/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "build:admin": "esbuild scripts/postkey-admin.ts --bundle --platform=node --format=esm --outfile=dist/postkey-admin.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "admin:init": "pnpm run -s build:admin && node dist/postkey-admin.mjs init",
+    "admin:pair-qr": "pnpm run -s build:admin && node dist/postkey-admin.mjs pair-qr",
+    "postkey-admin": "pnpm run -s build:admin && node dist/postkey-admin.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "^2.5.2",
+    "@noble/hashes": "^2.5.1",
+    "@noble/post-quantum": "^0.8.1",
+    "@noble/secp256k1": "^3.3.0"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.2",
+    "@cloudflare/workers-types": "^5.20261223.1",
+    "@types/node": "^24.0.0",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.8.2",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.177.0"
+  }
+}
