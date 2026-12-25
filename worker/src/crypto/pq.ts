@@ -303,11 +303,13 @@ export function loadWorkerIdentityFromEnv(env: Env): CompositeKeypair {
   let dsaSk: Uint8Array;
   let dsaPk: Uint8Array;
   if (rawDsaSk.length === 32) {
-    const derived = ml_dsa65.keygen(rawDsaSk);
-    dsaSk = derived.secretKey;
+    // Preserve the 32-byte FIPS-204 seed so mlDsa65SignRaw can use native
+    // Cloudflare WebCrypto `importKey("raw-seed")` (and falls back cleanly to
+    // @noble/post-quantum keygen expansion when WebCrypto ML-DSA-65 is absent).
+    dsaSk = rawDsaSk;
     dsaPk = env.WORKER_MLDSA65_PUBLIC_KEY
       ? base64UrlToBytes(env.WORKER_MLDSA65_PUBLIC_KEY)
-      : derived.publicKey;
+      : ml_dsa65.keygen(rawDsaSk).publicKey;
   } else {
     dsaSk = rawDsaSk;
     dsaPk = env.WORKER_MLDSA65_PUBLIC_KEY

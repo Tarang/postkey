@@ -46,12 +46,17 @@ export interface PairingQrPayload {
 export function generateBootstrapBundle(workerId: string): BootstrapBundle {
   const id = workerId.trim();
   if (!id) throw new Error("worker_id is required");
-  const kp = generateCompositeKeypair();
+  // Use a 32-byte FIPS-204 ML-DSA-65 seed (43 bytes base64url) rather than the
+  // 4,032-byte expanded secret key (5,376 bytes base64url), which exceeds
+  // Cloudflare Workers' 5,120-byte per-secret limit (API code 10054) and also
+  // enables native WebCrypto `importKey("raw-seed", { name: "ML-DSA-65" })`.
+  const mldsa65Seed = randomBytes(32);
+  const kp = generateCompositeKeypair({ mldsa65Seed });
   const bootstrapSecret = randomBytes(32);
   const fingerprint = computeWorkerPubFingerprint(kp.ed25519PublicKey, kp.mldsa65PublicKey);
 
   const edPriv = bytesToBase64Url(kp.ed25519PrivateKey);
-  const dsaPriv = bytesToBase64Url(kp.mldsa65PrivateKey);
+  const dsaPriv = bytesToBase64Url(mldsa65Seed);
   const secrets = {
     WORKER_SIGNING_KEY_ED25519: edPriv,
     WORKER_SIGNING_KEY_MLDSA65: dsaPriv,

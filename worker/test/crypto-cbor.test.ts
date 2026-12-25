@@ -293,6 +293,11 @@ describe("Wallet Proof-of-Possession & postkey-admin bootstrap", () => {
 
     const bundle = generateBootstrapBundle("postkey-prod-1");
     expect(bundle.wrangler_commands.some((c) => c.includes("wrangler secret put BOOTSTRAP_SECRET"))).toBe(true);
+    // Every Cloudflare Workers secret must fit within Cloudflare's 5,120-byte text binding limit (code 10054)
+    for (const [key, val] of Object.entries(bundle.secrets)) {
+      expect(val.length, `${key} exceeds Cloudflare 5KB secret limit`).toBeLessThanOrEqual(5120);
+    }
+    expect(base64UrlToBytes(bundle.secrets.WORKER_SIGNING_KEY_MLDSA65).length).toBe(32);
     const qr = generatePairingQrPayload({
       workerUrl: "https://wallet.example.com",
       workerId: bundle.worker_id,
