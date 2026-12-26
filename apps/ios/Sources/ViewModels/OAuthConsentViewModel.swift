@@ -1,6 +1,21 @@
 import Foundation
 import Observation
 
+// Only public enrollment details are allowed in a distributed build.
+enum PostkeyDeployment {
+    static var origin: URL? {
+        guard let host = Bundle.main.object(forInfoDictionaryKey: "PostkeyHost") as? String,
+              !host.isEmpty, let url = URL(string: "https://" + host), url.host == host else { return nil }
+        return url
+    }
+
+    static var fingerprint: String? {
+        guard let pin = Bundle.main.object(forInfoDictionaryKey: "PostkeyWorkerFingerprint") as? String,
+              !pin.isEmpty else { return nil }
+        return pin
+    }
+}
+
 public enum AgentPreset: String, CaseIterable, Identifiable, Sendable {
     case grok = "Grok Bot"
     case claude = "Claude"
@@ -41,6 +56,8 @@ public final class OAuthConsentViewModel {
     public var newlyMintedAgentLabel: String?
     public var errorMessage: String?
     public var isBusy: Bool = false
+    public private(set) var connectionMessage: String?
+    private var tokenLoadError: String?
 
     private let container: AppContainer
 
@@ -54,7 +71,7 @@ public final class OAuthConsentViewModel {
 
     /// Active user-facing connected agents (strictly excludes revoked & internal `oauth_refresh` tokens).
     public var activeConnectedAgents: [ScopedBearerTokenInfo] {
-        tokens.filter(\.isActiveDisplayAgent)
+        tokens.filter { $0.isActiveDisplayAgent && ($0.expiresAt ?? .max) > Int64(Date().timeIntervalSince1970) }
     }
 
     public var isServerPaired: Bool {
@@ -62,9 +79,8 @@ public final class OAuthConsentViewModel {
     }
 
     public var mcpServerURLString: String? {
-        guard let worker = container.policyStore.pairedWorker else { return nil }
-        let base = worker.workerURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return "\(base)/mcp"
+        (container.policyStore.pairedWorker?.workerURL ?? PostkeyDeployment.origin)?
+            .appendingPathComponent("mcp").absoluteString
     }
 
     public var workerBaseURLString: String? {
@@ -97,27 +113,39 @@ public final class OAuthConsentViewModel {
         newlyMintedAgentLabel = nil
     }
 
+    public func clearConnectionMessage() {
+        connectionMessage = nil
+    }
+
     public func refreshTokens() async {
         guard let worker = container.policyStore.pairedWorker,
               let handle = try? container.loadOrInitializeDeviceIdentity() else { return }
         do {
-            tokens = try await container.workerClient.listScopedTokens(worker: worker, deviceHandle: handle)
+            let result = try await container.workerClient.listScopedTokens(worker: worker, deviceHandle: handle)
+            guard container.policyStore.pairedWorker == worker else { return }
+            tokens = result
+            if errorMessage == tokenLoadError { errorMessage = nil }
+            tokenLoadError = nil
         } catch {
-            errorMessage = error.localizedDescription
+            guard !Task.isCancelled else { return }
+            tokenLoadError = error.localizedDescription
+            errorMessage = tokenLoadError
         }
     }
 
     /// Approves or denies a pending OAuth `/authorize` consent.
     /// Hard-refuses to approve any consent requesting forbidden scopes (sign/approve/policy/register/vault)!
     public func decideConsent(_ consent: PendingOAuthConsentDTO, approve: Bool) async {
+        guard !isBusy else { return }
         errorMessage = nil
+        connectionMessage = nil
         if approve {
             guard !consent.scopes.isEmpty else {
                 errorMessage = "Blocked login request with empty permissions."
                 return
             }
             let nowSec = Int64(Date().timeIntervalSince1970)
-            guard nowSec <= consent.expiresAt else {
+            guard nowSec < consent.expiresAt else {
                 errorMessage = "This agent login request has expired."
                 return
             }
@@ -136,7 +164,7 @@ public final class OAuthConsentViewModel {
         }
         guard let worker = container.policyStore.pairedWorker,
               let handle = try? container.loadOrInitializeDeviceIdentity() else {
-            errorMessage = "Connect your Postkey server first."
+            errorMessage = "Scan the QR code in your browser to connect an app first."
             return
         }
 
@@ -154,6 +182,7 @@ public final class OAuthConsentViewModel {
                 eventType: approve ? "OAUTH_CONSENT_APPROVED" : "OAUTH_CONSENT_DENIED",
                 summary: "\(approve ? "Approved" : "Denied") AI client '\(consent.clientName)' (\(consent.redirectHost))"
             )
+            connectionMessage = approve ? "Access allowed. Return to your browser to finish connecting." : "Access denied."
             await container.inboxService.refreshNow(deviceHandle: handle)
         } catch {
             errorMessage = error.localizedDescription
@@ -168,6 +197,7 @@ public final class OAuthConsentViewModel {
     }
 
     public func mintStaticBearerToken() async {
+        guard !isBusy else { return }
         errorMessage = nil
         let label = newTokenLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else {
@@ -180,7 +210,7 @@ public final class OAuthConsentViewModel {
         }
         guard let worker = container.policyStore.pairedWorker,
               let handle = try? container.loadOrInitializeDeviceIdentity() else {
-            errorMessage = "Connect your Postkey server first."
+            errorMessage = "Scan the QR code in your browser to connect an app first."
             return
         }
 
@@ -199,7 +229,7 @@ public final class OAuthConsentViewModel {
             newTokenLabel = ""
             container.authLog.append(
                 eventType: "BEARER_TOKEN_MINTED",
-                summary: "Connected AI agent '\(label)' (\(minted.tokenId))"
+                summary: "Created API key for '\(label)' (\(minted.tokenId))"
             )
             await refreshTokens()
         } catch {

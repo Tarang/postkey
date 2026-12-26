@@ -313,9 +313,9 @@ public final class OnboardingViewModel {
             restoreFileName = nil
             container.authLog.append(
                 eventType: "OFFLINE_RECOVERY_RESTORED",
-                summary: "Restored wallet \(config.pocketAddress) offline and re-bound Face ID"
+                summary: "Restored wallet \(config.pocketAddress) offline and updated biometric protection"
             )
-            statusMessage = "Wallet restored and locked with Face ID."
+            statusMessage = "Wallet restored and locked with \(container.biometricRecovery.biometryDisplayName)."
         } catch {
             errorMessage = "Couldn't unlock that backup file. Double-check your backup password and try again."
         }

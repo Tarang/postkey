@@ -21,13 +21,13 @@ Standard Pocket uses a standard BIP-39 / BIP-44 (`m/44'/60'/0'/0/0`) EVM account
    - If you still have another trusted device or CLI access to your Worker, freeze the Coordinator (`POST /v1/device/freeze` or revoke the lost device via admin bootstrap).
    - Remember: if the phone is unlocked and compromised, **sweeping funds on-chain is the only final guarantee**.
 2. **Decrypt & Verify Offline Recovery Kit:**
-   - Install Postkey on a clean phone and choose **Restore Standard Pocket -> Import Recovery Kit** (or enter your 24-word BIP-39 mnemonic).
+   - Install Postkey on a clean iPhone and choose **Restore from backup**. Import your recovery kit and enter its password.
    - Alternatively, recover completely independently of Postkey by importing your BIP-39 mnemonic (derivation path `m/44'/60'/0'/0/0`) into any standard audited EVM hardware/software wallet (MetaMask, Rabby, Frame, Ledger) on Base / Arbitrum / Ethereum.
 3. **Sweep Pocket Funds:**
    - Transfer ETH, USDC, and USDT to your external vault or a newly generated pocket.
-4. **Re-Pair Replacement Phone (Fresh Device Keys):**
-   - Run `postkey-admin init-pair` on your trusted workstation to generate a new single-use pairing QR.
-   - Pair the new phone. Postkey always generates **brand-new `device-kem` and `device-auth` keys** and revokes the old device—never reusing credentials from a lost/stolen phone.
+4. **Reconnect your apps on the replacement iPhone**
+   - Start a new connection in Grok Bot or your other MCP client. In Postkey, tap **Scan QR code**. Compare the six digits on both screens and review the requested permissions before approving.
+   - A new installation creates a separate connection. Restoring your wallet does not transfer app permissions or history, and does not revoke the old phone. Handle the lost device separately.
 
 ---
 

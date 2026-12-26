@@ -88,6 +88,17 @@ public final class PendingInboxService {
         connectionState = .disconnected
     }
 
+    func resetForWalletChange() {
+        stopSync()
+        pendingApprovals = []
+        mutedPendingApprovals = []
+        rejectedDecodeItems = []
+        pendingConsents = []
+        coordinatorFrozen = false
+        lastSyncedAt = nil
+        lastSyncError = nil
+    }
+
     public func refreshNow(deviceHandle: OpaqueDeviceIdentityHandle) async {
         guard let worker = policyStore.pairedWorker,
               let pocket = policyStore.pocketConfig else {
@@ -96,6 +107,7 @@ public final class PendingInboxService {
 
         do {
             let inbox = try await workerClient.fetchDeviceInbox(worker: worker, deviceHandle: deviceHandle)
+            guard !Task.isCancelled, worker == policyStore.pairedWorker, pocket == policyStore.pocketConfig else { return }
             coordinatorFrozen = inbox.frozen
             pendingConsents = inbox.pendingConsents
             lastSyncedAt = Date()
@@ -112,7 +124,7 @@ public final class PendingInboxService {
                     reason: policyStore.state.localFreezeReason,
                     worker: worker,
                     deviceHandle: deviceHandle
-                )) != nil {
+                )) != nil, worker == policyStore.pairedWorker {
                     policyStore.markCoordinatorFreezeSynced()
                 }
             }
@@ -124,6 +136,7 @@ public final class PendingInboxService {
                 deviceHandle: deviceHandle
             )
         } catch {
+            guard !Task.isCancelled, worker == policyStore.pairedWorker else { return }
             lastSyncError = error.localizedDescription
         }
     }
@@ -165,6 +178,7 @@ public final class PendingInboxService {
             }
         }
 
+        guard !Task.isCancelled, worker == policyStore.pairedWorker, pocket == policyStore.pocketConfig else { return }
         pendingApprovals = visible
         mutedPendingApprovals = muted
         rejectedDecodeItems = rejected
@@ -263,7 +277,8 @@ public final class PendingInboxService {
         do {
             // Single-use short-lived WS ticket (NEVER bearer token in query!)
             let ticketRes = try await workerClient.requestWebSocketTicket(worker: worker, deviceHandle: deviceHandle)
-            guard let wsURL = URL(string: ticketRes.wsUrl) else { return false }
+            guard !Task.isCancelled, worker == policyStore.pairedWorker,
+                  let wsURL = URL(string: ticketRes.wsUrl) else { return false }
             try Self.validateWebSocketURL(wsURL, pinnedWorkerURL: worker.workerURL)
             let session = WorkerAPIClient.makeHardenedNoRedirectSession()
             let task = session.webSocketTask(with: wsURL)
@@ -280,6 +295,7 @@ public final class PendingInboxService {
 
             while !Task.isCancelled {
                 let message = try await task.receive()
+                guard !Task.isCancelled, worker == policyStore.pairedWorker else { return false }
                 switch message {
                 case .string(let text):
                     if let data = text.data(using: .utf8),
@@ -296,6 +312,7 @@ public final class PendingInboxService {
             }
             return true
         } catch {
+            guard !Task.isCancelled, worker == policyStore.pairedWorker else { return false }
             connectionState = .polling
             return false
         }

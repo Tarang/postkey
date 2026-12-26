@@ -1,3 +1,4 @@
+import { createLink, lookupLink, boundLink, claimLink, readyLink, previewLink } from "./links.js";
 import { DurableObject } from "cloudflare:workers";
 import { encodeDeterministicCbor, type CborValue } from "../crypto/cbor.js";
 import {
@@ -62,6 +63,7 @@ import {
 } from "../registry.js";
 import { sanitizeAgentReason, sanitizeUntrustedString } from "../sanitize.js";
 import { validateAndNormalizeScopes } from "../auth/scopes.js";
+import { appIdentity } from "../auth/authorization-page.js";
 import {
   PostkeyError,
   PROTOCOL_VERSION,
@@ -241,6 +243,17 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         case "POST /internal/address-book":
           return jsonResponse(this.updateAddressBook(body));
 
+        case "POST /internal/links/create": {
+          const link = createLink(this.sql, body);
+          await this.scheduleNextAlarm();
+          return jsonResponse(link, 201);
+        }
+        case "POST /internal/links/lookup": return jsonResponse(lookupLink(this.sql, body));
+        case "POST /internal/links/preview": return jsonResponse(previewLink(this.sql, body));
+        case "POST /internal/links/bound": return jsonResponse(boundLink(this.sql, body));
+        case "POST /internal/links/claim": return jsonResponse(claimLink(this.sql, body));
+        case "POST /internal/links/ready": return jsonResponse(readyLink(this.sql, body));
+
         // --- Pairing ---
         case "POST /internal/pair/challenge":
           return jsonResponse(await this.handlePairChallenge(body));
@@ -402,6 +415,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         now
       );
 
+      this.sql.exec("DELETE FROM wallet_links WHERE expires_at <= ?", now);
       // 3. Clean up expired replay nonces, WS tickets, idempotency keys, pairing challenges
       this.sql.exec("DELETE FROM device_request_nonces WHERE expires_at <= ?", now);
       this.sql.exec("DELETE FROM ws_tickets WHERE expires_at <= ? OR used = 1", now);
@@ -425,6 +439,11 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
 
   private async scheduleNextAlarm(): Promise<void> {
     const candidates: number[] = [];
+
+    const nextLink = this.sql.exec<{ t: number | null }>(
+      "SELECT MIN(expires_at) AS t FROM wallet_links"
+    ).toArray()[0]?.t;
+    if (nextLink) candidates.push(nextLink * 1000);
 
     const nextApproval = this.sql
       .exec<{ t: number | null }>(
@@ -846,8 +865,15 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
 
     // 1. Verify bootstrap MAC using HKDF-derived mac_key bound to (worker_id, pairing_nonce, expires_at)
     const bootstrapSecret = base64UrlToBytes(this.env.BOOTSTRAP_SECRET);
+    const browserLink = /^lnk_[a-f0-9]{32}$/.test(pairingNonce);
+    if (browserLink) {
+      const expected = coordinatorId(this.env, pairingNonce.slice(4));
+      if (!this.ctx.id.equals(expected) || this.sql.exec("SELECT 1 FROM devices LIMIT 1").toArray().length) {
+        throw new PostkeyError(409, "LINK_CLAIMED", "This wallet is already linked");
+      }
+    }
     const macKey = derivePairingMacKey(bootstrapSecret, {
-      worker_id: this.env.WORKER_ID,
+      worker_id: browserLink ? "postkey/link/v1:" + this.env.WORKER_ID : this.env.WORKER_ID,
       pairing_nonce: pairingNonce,
       expires_at: expiresAt,
     });
@@ -1118,6 +1144,12 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       if (!check || check.consumed === 1) {
         throw new PostkeyError(409, "PAIRING_NONCE_REUSED", "Pairing challenge already consumed");
       }
+      if (pairingNonce.startsWith("lnk_")) {
+        if (this.sql.exec("SELECT 1 FROM devices LIMIT 1").toArray().length) {
+          throw new PostkeyError(409, "LINK_CLAIMED", "This wallet is already linked");
+        }
+        this.sql.exec("INSERT INTO schema_meta (key,value) VALUES ('wallet_route', ?)", pairingNonce.slice(4));
+      }
       const existingDev = this.sql
         .exec<{ status: string }>("SELECT status FROM devices WHERE device_id = ?", challenge.device_id)
         .toArray()[0];
@@ -1310,6 +1342,8 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       return { valid: false, code: "INVALID_SIGNATURE", message: "Malformed base64url signature" };
     }
 
+    // Bind a signature to this wallet even after the same phone restores another wallet.
+    const route = this.walletRoute();
     const valid = await verifyCompositeTranscript(
       {
         body_sha256: bodyShaBytes,
@@ -1320,7 +1354,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         path_and_query: pathAndQuery,
         ts,
         version: PROTOCOL_VERSION,
-        worker_id: this.env.WORKER_ID,
+        worker_id: this.env.WORKER_ID + (route ? "/" + route : ""),
       },
       sigBytes,
       {
@@ -1466,6 +1500,16 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     };
   }
 
+  private walletRoute(): string | undefined {
+    return this.sql.exec<{ value: string }>("SELECT value FROM schema_meta WHERE key = 'wallet_route'").toArray()[0]?.value;
+  }
+
+  // The public routing prefix is part of the credential hash verified by its coordinator.
+  private credential(prefix: string, size = 32): string {
+    const route = this.walletRoute();
+    return prefix + "_" + (route ? route + "." : "") + bytesToBase64Url(randomBytes(size));
+  }
+
   private async createOAuthConsent(body: Record<string, unknown>): Promise<Record<string, unknown>> {
     const st = this.getCoordinatorStateRow();
     if (st.frozen === 1) {
@@ -1485,11 +1529,15 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     }
 
     const now = nowSec();
-    const expiresAt = now + OAUTH_CONSENT_TTL_SEC;
-    const consentId = randomId("con");
-    const verificationCode = generateRequestCode();
-    const pollSecret = `pkp_${bytesToBase64Url(randomBytes(32))}`;
-    const pollSecretHash = bytesToHex(sha256(utf8ToBytes(pollSecret)));
+    const expiresAt = Number(body["expires_at"]);
+    const consentId = String(body["consent_id"] ?? "");
+    const verificationCode = String(body["verification_code"] ?? "");
+    const pollSecretHash = String(body["poll_secret_hash"] ?? "");
+    if (!/^lnk_[a-f0-9]{32}$/.test(consentId) || !/^[0-9]{6}$/.test(verificationCode) ||
+        !/^[a-f0-9]{64}$/.test(pollSecretHash) || !Number.isInteger(expiresAt) || expiresAt <= now ||
+        expiresAt > now + OAUTH_CONSENT_TTL_SEC || body["wallet_route"] !== (this.walletRoute() ?? "legacy")) {
+      throw new PostkeyError(400, "INVALID_LINK", "Invalid or expired wallet link");
+    }
 
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(
@@ -1538,10 +1586,9 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     return {
       consent_id: consentId,
       verification_code: verificationCode,
-      poll_secret: pollSecret,
       status: "PENDING",
       expires_at: expiresAt,
-      expires_in: OAUTH_CONSENT_TTL_SEC,
+      expires_in: expiresAt - now,
     };
   }
 
@@ -1561,6 +1608,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       const row = this.sql
         .exec<{
           consent_id: string;
+          client_id: string;
           client_name: string;
           scopes_json: string;
           verification_code: string;
@@ -1572,7 +1620,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
           code_picked_up: number;
           expires_at: number;
         }>(
-          `SELECT consent_id, client_name, scopes_json, verification_code, status, redirect_uri,
+          `SELECT consent_id, client_id, client_name, scopes_json, verification_code, status, redirect_uri,
                   state_param, poll_secret_hash, auth_code_pickup, code_picked_up, expires_at
            FROM oauth_consents WHERE consent_id = ?`,
           consentId
@@ -1599,6 +1647,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         return {
           consent_id: row.consent_id,
           status: "PENDING",
+          client_id: row.client_id,
           client_name: row.client_name,
           scopes: JSON.parse(row.scopes_json) as AgentScope[],
           verification_code: row.verification_code,
@@ -1753,7 +1802,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
           nowSec: now,
         });
       } else {
-        rawCode = `pkc_${bytesToBase64Url(randomBytes(32))}`;
+        rawCode = this.credential("pkc", 32);
         const codeHash = bytesToHex(sha256(utf8ToBytes(rawCode)));
         // Store single-use pickup atomically in DO SQLite (NEVER in eventually-consistent KV!)
         this.sql.exec(
@@ -1842,45 +1891,50 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         row.consent_id
       );
 
-      const scopes = validateAndNormalizeScopes(JSON.parse(row.scopes_json) as string[]);
-      const accessToken = `pka_${bytesToBase64Url(randomBytes(32))}`;
-      const refreshToken = `pkr_${bytesToBase64Url(randomBytes(32))}`;
-      const accessId = randomId("tok");
-      const refreshId = randomId("tok");
-      const accessTtl = 3600;
-      const refreshTtl = 30 * 86400;
-
-      this.sql.exec(
-        `INSERT INTO agent_tokens (token_id, token_hash, token_type, client_id, client_name, scopes_json, revoked, expires_at, created_at)
-         VALUES (?, ?, 'oauth_access', ?, ?, ?, 0, ?, ?)`,
-        accessId,
-        bytesToHex(sha256(utf8ToBytes(accessToken))),
-        row.client_id,
-        row.client_name,
-        JSON.stringify(scopes),
-        now + accessTtl,
-        now
-      );
-      this.sql.exec(
-        `INSERT INTO agent_tokens (token_id, token_hash, token_type, client_id, client_name, scopes_json, revoked, expires_at, created_at)
-         VALUES (?, ?, 'oauth_refresh', ?, ?, ?, 0, ?, ?)`,
-        refreshId,
-        bytesToHex(sha256(utf8ToBytes(refreshToken))),
-        row.client_id,
-        row.client_name,
-        JSON.stringify(scopes),
-        now + refreshTtl,
-        now
-      );
-
-      return {
-        access_token: accessToken,
-        refresh_token: refreshToken,
-        token_type: "Bearer",
-        expires_in: accessTtl,
-        scope: scopes.join(" "),
-      };
+      const app = appIdentity(row.client_id, row.client_name, row.redirect_uri);
+      return this.issueOAuthTokens(row.client_id, app.isGrokBot ? "Grok Bot (Cursor)" : row.client_name, row.scopes_json, now);
     });
+  }
+
+  // Always called within the code exchange or refresh transaction. The first
+  // access ID remains the connection's handle across rotations. Null denotes
+  // a legacy grant for which we have no reliable grouping information.
+  private issueOAuthTokens(
+    clientId: string, name: string, scopesJson: string, now: number, grantId?: string | null
+  ): Record<string, unknown> {
+    const scopes = validateAndNormalizeScopes(JSON.parse(scopesJson) as string[]);
+    const accessToken = this.credential("pka");
+    const refreshToken = this.credential("pkr");
+    const accessId = randomId("tok");
+    const accessTtl = 3600;
+
+    for (const [id, token, type, ttl] of [
+      [accessId, accessToken, "oauth_access", accessTtl],
+      [randomId("tok"), refreshToken, "oauth_refresh", 30 * 86400],
+    ] as const) {
+      this.sql.exec(
+        `INSERT INTO agent_tokens
+           (token_id, grant_id, token_hash, token_type, client_id, client_name, scopes_json, expires_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        id,
+        grantId === undefined ? accessId : grantId,
+        bytesToHex(sha256(utf8ToBytes(token))),
+        type,
+        clientId,
+        name,
+        JSON.stringify(scopes),
+        now + ttl,
+        now
+      );
+    }
+
+    return {
+      access_token: accessToken,
+      refresh_token: refreshToken,
+      token_type: "Bearer",
+      expires_in: accessTtl,
+      scope: scopes.join(" "),
+    };
   }
 
   private refreshOAuthToken(body: Record<string, unknown>): Record<string, unknown> {
@@ -1902,13 +1956,14 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       const row = this.sql
         .exec<{
           token_id: string;
+          grant_id: string | null;
           client_id: string;
           client_name: string;
           scopes_json: string;
           revoked: number;
           expires_at: number | null;
         }>(
-          "SELECT token_id, client_id, client_name, scopes_json, revoked, expires_at FROM agent_tokens WHERE token_hash = ? AND token_type = 'oauth_refresh'",
+          "SELECT token_id, grant_id, client_id, client_name, scopes_json, revoked, expires_at FROM agent_tokens WHERE token_hash = ? AND token_type = 'oauth_refresh'",
           tokenHash
         )
         .toArray()[0];
@@ -1927,42 +1982,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         row.token_id
       );
 
-      const scopes = validateAndNormalizeScopes(JSON.parse(row.scopes_json) as string[]);
-      const newAccess = `pka_${bytesToBase64Url(randomBytes(32))}`;
-      const newRefresh = `pkr_${bytesToBase64Url(randomBytes(32))}`;
-      const accessTtl = 3600;
-      const refreshTtl = 30 * 86400;
-
-      this.sql.exec(
-        `INSERT INTO agent_tokens (token_id, token_hash, token_type, client_id, client_name, scopes_json, revoked, expires_at, created_at)
-         VALUES (?, ?, 'oauth_access', ?, ?, ?, 0, ?, ?)`,
-        randomId("tok"),
-        bytesToHex(sha256(utf8ToBytes(newAccess))),
-        row.client_id,
-        row.client_name,
-        JSON.stringify(scopes),
-        now + accessTtl,
-        now
-      );
-      this.sql.exec(
-        `INSERT INTO agent_tokens (token_id, token_hash, token_type, client_id, client_name, scopes_json, revoked, expires_at, created_at)
-         VALUES (?, ?, 'oauth_refresh', ?, ?, ?, 0, ?, ?)`,
-        randomId("tok"),
-        bytesToHex(sha256(utf8ToBytes(newRefresh))),
-        row.client_id,
-        row.client_name,
-        JSON.stringify(scopes),
-        now + refreshTtl,
-        now
-      );
-
-      return {
-        access_token: newAccess,
-        refresh_token: newRefresh,
-        token_type: "Bearer",
-        expires_in: accessTtl,
-        scope: scopes.join(" "),
-      };
+      return this.issueOAuthTokens(row.client_id, row.client_name, row.scopes_json, now, row.grant_id);
     });
   }
 
@@ -1983,7 +2003,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     const clientId = sanitizeUntrustedString(body["client_id"] ?? `static_${tokenId}`, 64, {
       asciiOnly: true,
     });
-    const rawToken = `pks_${bytesToBase64Url(randomBytes(32))}`;
+    const rawToken = this.credential("pks", 32);
     const tokenHash = bytesToHex(sha256(utf8ToBytes(rawToken)));
 
     this.ctx.storage.transactionSync(() => {
@@ -2030,7 +2050,21 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         created_at: number;
         revoked_at: number | null;
       }>(
-        "SELECT token_id, token_type, client_id, client_name, scopes_json, revoked, expires_at, created_at, revoked_at FROM agent_tokens ORDER BY created_at DESC, rowid DESC"
+        // Show a single connection until all access and renewal rights expire
+        // or are revoked. Never extend the expiry of any actual credential.
+        `WITH grants AS (
+           SELECT grant_id, MIN(revoked) AS revoked,
+                  MAX(CASE WHEN revoked = 0 THEN expires_at END) AS expires_at,
+                  MAX(revoked_at) AS revoked_at
+             FROM agent_tokens WHERE grant_id IS NOT NULL GROUP BY grant_id
+         )
+         SELECT t.token_id, t.token_type, t.client_id, t.client_name, t.scopes_json, t.created_at,
+                COALESCE(g.revoked, t.revoked) AS revoked,
+                COALESCE(g.expires_at, t.expires_at) AS expires_at,
+                CASE WHEN g.revoked = 0 THEN NULL ELSE COALESCE(g.revoked_at, t.revoked_at) END AS revoked_at
+           FROM agent_tokens t LEFT JOIN grants g ON g.grant_id = t.token_id
+          WHERE t.grant_id IS NULL OR t.token_id = t.grant_id
+          ORDER BY t.created_at DESC, t.rowid DESC`
       )
       .toArray();
 
@@ -2055,45 +2089,36 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     const actor = String(body["actor"] ?? "device");
     const now = nowSec();
 
-    let revokedHash: string | null = null;
-    let revokedId: string | null = null;
-
-    this.ctx.storage.transactionSync(() => {
-      const row = tokenId
-        ? this.sql
-            .exec<{ token_id: string; token_hash: string }>(
-              "SELECT token_id, token_hash FROM agent_tokens WHERE token_id = ?",
-              tokenId
-            )
-            .toArray()[0]
-        : tokenHash
-          ? this.sql
-              .exec<{ token_id: string; token_hash: string }>(
-                "SELECT token_id, token_hash FROM agent_tokens WHERE token_hash = ?",
-                tokenHash
-              )
-              .toArray()[0]
-          : undefined;
-
+    const result = this.ctx.storage.transactionSync(() => {
+      if (!tokenId && !tokenHash) return;
+      const row = this.sql.exec<{ token_id: string; token_hash: string; grant_id: string | null }>(
+        `SELECT token_id, token_hash, grant_id FROM agent_tokens WHERE ${tokenId ? "token_id" : "token_hash"} = ?`,
+        tokenId || tokenHash!
+      ).toArray()[0];
       if (!row) return;
-      revokedId = row.token_id;
-      revokedHash = row.token_hash;
-      this.sql.exec(
-        "UPDATE agent_tokens SET revoked = 1, revoked_at = ? WHERE token_id = ?",
-        now,
-        row.token_id
-      );
-      appendHashChainedEvent(this.sql, {
-        event_type: "TOKEN_REVOKED",
-        actor,
-        payload: { token_id: row.token_id },
-        nowSec: now,
-      });
+
+      // The signed device DELETE disconnects one grant, never every login
+      // for a client. OAuth revocation by credential hash stays token-specific.
+      const grant = tokenId ? row.grant_id : null;
+      const changed = this.sql.exec<{ token_id: string }>(
+        `UPDATE agent_tokens SET revoked = 1, revoked_at = ?
+          WHERE ${grant ? "grant_id" : "token_id"} = ? AND revoked = 0 RETURNING token_id`,
+        now, grant ?? row.token_id
+      ).toArray();
+      if (changed.length) {
+        appendHashChainedEvent(this.sql, {
+          event_type: "TOKEN_REVOKED",
+          actor,
+          payload: { token_id: row.token_id, ...(grant ? { grant_id: grant } : {}) },
+          nowSec: now,
+        });
+      }
+      return { row, changed };
     });
 
-    if (revokedId) {
-      // Immediately terminate ALL open agent WebSockets associated with the revoked token!
-      for (const ws of this.ctx.getWebSockets(`token:${revokedId}`)) {
+    if (!result) return { revoked: false, token_id: null };
+    for (const token of result.changed) {
+      for (const ws of this.ctx.getWebSockets(`token:${token.token_id}`)) {
         try {
           ws.close(4001, "Token revoked");
         } catch {
@@ -2102,11 +2127,11 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       }
     }
 
-    if (revokedHash) {
-      await this.env.OAUTH_KV.delete(`token:${revokedHash}`);
+    // Only legacy tokens could have an entry in the old KV cache.
+    if (!result.row.grant_id) {
+      await this.env.OAUTH_KV.delete(`token:${result.row.token_hash}`);
     }
-
-    return { revoked: Boolean(revokedId), token_id: revokedId };
+    return { revoked: true, token_id: result.row.token_id };
   }
 
   private getQuoteMeta(quoteId: string): Record<string, unknown> {
@@ -3634,7 +3659,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       }
     }
 
-    const rawTicket = `pkw_${bytesToBase64Url(randomBytes(24))}`;
+    const rawTicket = this.credential("pkw", 24);
     const ticketHash = bytesToHex(sha256(utf8ToBytes(rawTicket)));
     const now = nowSec();
     const expiresAt = now + WS_TICKET_TTL_SEC;
@@ -3876,9 +3901,13 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
   }
 }
 
+function coordinatorId(env: Env, route?: string): DurableObjectId {
+  const root = env.WORKER_ID || "primary";
+  return env.WALLET_COORDINATOR.idFromName(route ? JSON.stringify(["wallet", root, route]) : root);
+}
+
 export function getCoordinatorStub(env: Env): DurableObjectStub {
-  const id = env.WALLET_COORDINATOR.idFromName(env.WORKER_ID || "primary");
-  return env.WALLET_COORDINATOR.get(id);
+  return env.WALLET_COORDINATOR.get(coordinatorId(env, env.walletRoute));
 }
 
 // Re-export helpers used in quote building

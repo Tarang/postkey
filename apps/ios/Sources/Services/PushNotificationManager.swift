@@ -16,6 +16,7 @@ public final class PushNotificationManager: NSObject {
     public private(set) var authorizationStatus: UNAuthorizationStatus = .notDetermined
     public private(set) var currentApnsTokenHex: String?
     public private(set) var lastUploadedTokenHex: String?
+    private var lastUploadedWorker: PairedWorkerConfig?
     public private(set) var lastRegistrationError: String?
 
     /// Explicit sandbox vs production APNs flag matching entitlements (`Postkey.entitlements` vs `PostkeyRelease.entitlements`).
@@ -86,7 +87,7 @@ public final class PushNotificationManager: NSObject {
         worker: PairedWorkerConfig,
         deviceHandle: OpaqueDeviceIdentityHandle
     ) async {
-        guard let token = currentApnsTokenHex, token != lastUploadedTokenHex else { return }
+        guard let token = currentApnsTokenHex, token != lastUploadedTokenHex || worker != lastUploadedWorker else { return }
         do {
             try await workerClient.registerPushToken(
                 apnsHexToken: token,
@@ -94,6 +95,7 @@ public final class PushNotificationManager: NSObject {
                 worker: worker,
                 deviceHandle: deviceHandle
             )
+            lastUploadedWorker = worker
             lastUploadedTokenHex = token
             lastRegistrationError = nil
         } catch {

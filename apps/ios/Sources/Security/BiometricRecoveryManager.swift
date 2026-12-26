@@ -98,11 +98,11 @@ public final class BiometricRecoveryManager {
         case .valid:
             return ""
         case .biometryNotEnrolled:
-            return "Enable \(biometryDisplayName) to Sign"
+            return "Enable \(biometryDisplayName) to approve payments"
         case .biometryLockedOut:
-            return "\(biometryDisplayName) Temporarily Locked"
+            return "\(biometryDisplayName) temporarily locked"
         case .biometryEnrollmentChanged:
-            return "\(biometryDisplayName) Changed — Restore Needed"
+            return "\(biometryDisplayName) changed. Restore your wallet."
         }
     }
 
@@ -117,7 +117,7 @@ public final class BiometricRecoveryManager {
         case .biometryEnrollmentChanged:
             switch mode {
             case .standardEOA:
-                return "Your \(biometryDisplayName) settings changed, so your wallet key was locked for safety. Open Activity → Restore Offline with your backup file to unlock it with your current \(biometryDisplayName)."
+                return "Your \(biometryDisplayName) settings changed, so your wallet key was locked for safety. Open Settings → Wallet backup → Restore from backup with your backup file to unlock it with your current \(biometryDisplayName)."
             case .smartAccountP256:
                 return "Your \(biometryDisplayName) settings changed, so your hardware wallet key was locked for safety. Use your offline Ledger backup wallet to link this iPhone again."
             }

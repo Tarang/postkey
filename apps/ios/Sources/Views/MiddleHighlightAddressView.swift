@@ -1,11 +1,7 @@
 import SwiftUI
 
-/// Displays a FULL 42-character chunked EVM address with the **MIDDLE 16 characters** highlighted.
-///
-/// Per DESIGN.md §5.2 & anti-address-poisoning rules:
-/// - NEVER truncates new recipient addresses to `0x1234...5678`.
-/// - NEVER asks the user to confirm only the last 6 characters (which address poisoners grind!).
-/// - Visually highlights the middle chunks so lookalike poisoning attacks stand out immediately.
+/// Spell out the entire address. Four columns place the middle sixteen
+/// characters in a single row, with fewer columns as text size increases.
 public struct MiddleHighlightAddressView: View {
     public let address: String
     public let emphasizeMiddle: Bool
@@ -17,49 +13,71 @@ public struct MiddleHighlightAddressView: View {
 
     public var body: some View {
         let chunks = AddressFormatting.chunkWithMiddleHighlight(address)
-        VStack(alignment: .leading, spacing: 8) {
-            LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 52), spacing: 5)],
-                alignment: .leading,
-                spacing: 6
-            ) {
+        VStack(alignment: .leading, spacing: 9) {
+            AddressGrid {
                 ForEach(chunks) { chunk in
-                    Text(chunk.text)
-                        .font(.system(.callout, design: .monospaced))
-                        .fontWeight(chunk.isMiddleHighlighted && emphasizeMiddle ? .bold : .regular)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                        .background(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .fill(
-                                    chunk.isMiddleHighlighted && emphasizeMiddle
-                                        ? PostkeyTheme.amber.opacity(0.28)
-                                        : PostkeyTheme.surfaceElevated
-                                )
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                .strokeBorder(
-                                    chunk.isMiddleHighlighted && emphasizeMiddle
-                                        ? PostkeyTheme.amber
-                                        : PostkeyTheme.border.opacity(0.7),
-                                    lineWidth: 1
-                                )
-                        )
-                        .foregroundStyle(
-                            chunk.isPrefix
-                                ? PostkeyTheme.textMuted
-                                : (chunk.isMiddleHighlighted && emphasizeMiddle ? PostkeyTheme.amber : PostkeyTheme.textPrimary)
-                        )
+                    let focus = emphasizeMiddle && chunk.isMiddleHighlighted
+                    Text(verbatim: chunk.text)
+                        .font(.system(.body, design: .monospaced, weight: focus ? .bold : .medium))
+                        .foregroundStyle(chunk.isPrefix ? PostkeyTheme.textSecondary : PostkeyTheme.textPrimary)
+                        .fixedSize()
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 5)
+                        .background {
+                            if focus {
+                                RoundedRectangle(cornerRadius: 7)
+                                    .fill(PostkeyTheme.amber.opacity(0.18))
+                                    .overlay(alignment: .bottom) {
+                                        Capsule().fill(PostkeyTheme.amber).frame(height: 2).padding(.horizontal, 5)
+                                    }
+                            }
+                        }
                 }
             }
-            .accessibilityLabel(AddressFormatting.accessibleMiddleHighlightDescription(address))
-
+            .environment(\.layoutDirection, .leftToRight)
+            .padding(10)
+            .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 16))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: chunks.map(\.text).joined(separator: " ")).speechSpellsOutCharacters())
+            .accessibilityHint(emphasizeMiddle ? "Check all characters, including the middle sixteen." : "")
             if emphasizeMiddle {
-                Label("Check the highlighted MIDDLE characters — scammers fake only the start and end.", systemImage: "eye.trianglebadge.exclamationmark")
-                    .font(.caption2)
-                    .foregroundStyle(PostkeyTheme.amber)
+                Text("Check every group, especially the underlined middle.")
+                    .font(.footnote)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+}
+
+/// Measure whole groups before wrapping. Keep groups near each other on an
+/// unfolded display and never shrink a single digit to make a row fit.
+private struct AddressGrid: Layout {
+    private let gap: CGFloat = 4
+
+    private func metrics(width: CGFloat?, subviews: Subviews) -> (size: CGSize, columns: Int, rowHeight: CGFloat) {
+        let groups = subviews.map { $0.sizeThatFits(.unspecified) }
+        let cellWidth = groups.map(\.width).max() ?? 0
+        let rowHeight = groups.map(\.height).max() ?? 0
+        let ideal = 4 * cellWidth + 3 * gap
+        let available = width.flatMap { $0.isFinite ? max($0, cellWidth) : nil } ?? ideal
+        let columns = max(1, Int((min(available, ideal) + gap) / (cellWidth + gap)))
+        let rows = (groups.count + columns - 1) / columns
+        return (CGSize(width: available, height: max(0, CGFloat(rows) * (rowHeight + gap) - gap)), columns, rowHeight)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        metrics(width: proposal.width, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let grid = metrics(width: bounds.width, subviews: subviews)
+        let step = min((bounds.width + gap) / CGFloat(grid.columns), grid.rowHeight * 2.5)
+        let start = bounds.midX - step * CGFloat(grid.columns - 1) / 2
+        for (index, group) in subviews.enumerated() {
+            let x = start + CGFloat(index % grid.columns) * step
+            let y = bounds.minY + CGFloat(index / grid.columns) * (grid.rowHeight + gap)
+            group.place(at: CGPoint(x: x, y: y), anchor: .top, proposal: .unspecified)
         }
     }
 }

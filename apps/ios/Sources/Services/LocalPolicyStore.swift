@@ -74,9 +74,21 @@ public final class LocalPolicyStore {
         return state.addressBook.first(where: { $0.isExternalVault })?.address
     }
 
-    public func savePocketConfiguration(_ config: PocketConfiguration) {
+    /// Commit the wallet and its routing state together, including on offline
+    /// restore. Re-sealing the same wallet must not disconnect its apps.
+    @discardableResult
+    public func savePocketConfiguration(_ config: PocketConfiguration) -> Bool {
+        let changed = state.pocketConfig?.pocketMode != config.pocketMode ||
+            state.pocketConfig?.pocketAddress.lowercased() != config.pocketAddress.lowercased()
+        if changed {
+            state.pairedWorker = nil
+            // Preserve device safety controls. A freeze on the previous
+            // wallet cannot count as synced to the next coordinator.
+            if state.localPanicFrozen { state.localFreezeSyncedWithCoordinator = false }
+        }
         state.pocketConfig = config
         persist()
+        return changed
     }
 
     public func markBackupVerified() {

@@ -247,8 +247,54 @@ describe("PostkeyApprovalCardController runtime & SEP-1865 bridge", () => {
     const bridge = new McpAppBridge(null);
     const ctrl = new PostkeyApprovalCardController(root, bridge);
     await ctrl.start();
-    expect(root.textContent).toContain("MCP Apps host bridge unavailable");
+    expect(root.textContent).toContain("Open Postkey on your phone");
     expect(root.textContent).toContain("wallet_status");
+    ctrl.destroy();
+  });
+
+  it("shows both swap amounts, readable warnings and a clear uncertain-delivery message", () => {
+    const root = dom.window.document.getElementById("app")!;
+    const ctrl = new PostkeyApprovalCardController(root, new McpAppBridge(null));
+    ctrl.applyData({
+      ...SAMPLE_TRANSFER,
+      action: "swap",
+      state: "SUBMISSION_UNKNOWN",
+      summary: {
+        ...SAMPLE_TRANSFER.summary,
+        action: "swap",
+        minimum_out: "0.0132",
+        expected_out: "0.0134",
+        asset_out_symbol: "ETH",
+        recipient_status: "SELF_POCKET",
+        warnings: ["HIGH_SLIPPAGE"],
+      },
+    });
+    expect(root.textContent).toContain("Minimum return0.0132 ETH");
+    expect(root.textContent).toContain("Estimated return0.0134 ETH");
+    expect(root.textContent).toContain("Your wallet");
+    expect(root.textContent).toContain("The exchange rate could change significantly");
+    expect(root.textContent).toContain("Don’t try again");
+    expect(root.querySelector("button")).toBeNull();
+    ctrl.destroy();
+  });
+
+  it("preserves focus and a stable status region during live updates", async () => {
+    const root = dom.window.document.getElementById("app")!;
+    const ctrl = new PostkeyApprovalCardController(root, new McpAppBridge(fakeParent));
+    const init = ctrl.start();
+    const { id } = postedMessages[0] as { id: number };
+    replyFromHost({ jsonrpc: "2.0", id, result: { hostContext: { theme: "light" } } });
+    await init;
+    ctrl.applyData(SAMPLE_TRANSFER);
+    const status = root.querySelector("[role=status]");
+    expect(status?.textContent).toBe("Review on phone");
+    root.querySelector<HTMLButtonElement>(".btn-cancel")!.focus();
+    ctrl.applyData({ ...SAMPLE_TRANSFER, expires_in: 110 });
+    expect(document.activeElement).toBe(root.querySelector(".btn-cancel"));
+    ctrl.applyData({ ...SAMPLE_TRANSFER, state: "CANCELLED" });
+    expect(root.querySelector("[role=status]")).toBe(status);
+    expect(status?.textContent).toBe("Cancelled");
+    expect(root.querySelector("button")).toBeNull();
     ctrl.destroy();
   });
 

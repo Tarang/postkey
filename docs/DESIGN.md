@@ -88,11 +88,11 @@ Postkey makes **zero misleading security claims**. Every security boundary is ex
 - **Request Correlation Code:** Rename `74-FOX-BLUE` to **Request Code** (plain UX correlation between chat card and phone screen; zero security claims, no green shield).
 
 ### 3.3 Bootstrap, Pairing & Device Lifecycle
-1. **Explicit Admin Bootstrap (No TOFU):** Deployment CLI (`postkey-admin init`) generates the Worker's hybrid identity keypair and a one-time bootstrap pairing secret, uploading private keys to **Cloudflare Worker Secrets** (never DO SQLite).
-2. **Mutually Authenticated Pairing:**
-   - Trusted CLI prints a short-lived QR containing `{ worker_url, worker_id, pairing_nonce, expires_at, worker_pub_fingerprint, mac_key_derived_from_bootstrap_secret }` (the bootstrap secret itself is never transmitted raw).
-   - Phone verifies Worker origin + challenge-response signature over `(pairing_nonce || device_pub_keys)`, returns a **wallet-key proof-of-possession signature** over the pairing transcript (preventing self-asserted rogue addresses!), and both CLI & phone confirm a short pairing commitment fingerprint before activating the device.
-3. **Device Revocation & Replacement:** Phone can rotate push tokens, rotate `device-kem`, revoke/replace a lost device via offline recovery + fresh bootstrap pairing (new device always gets fresh `device-kem` / `device-auth` credentials—never reuses a stolen phone's identity).
+1. **Deployment identity.** The operator provisions signing keys and a bootstrap secret once. Distributed iOS builds can pin the public origin and fingerprint. The Worker never receives the wallet spending key.
+2. **Browser connection.** After validated OAuth client and redirect discovery, a five-minute directory record binds client, redirect, scopes, PKCE, state, six digits and a hash of the browser’s polling secret. The page renders a single-use `postkey/link/v1` QR locally. It contains no OAuth credential or raw bootstrap secret. The comparison digits identify the request and do not grant access.
+3. **Wallet selection.** A first scan creates an isolated coordinator named from the Worker and a random link ID. The Worker signs the device challenge. The device verifies the Worker, the user reviews the details and confirms wallet ownership, and the phone supplies device and wallet proofs. A previously registered phone instead claims a fresh QR by signed request. An atomic directory update selects exactly one wallet. A separate signed OAuth decision is required in both cases. The initiating browser alone can pick up the single-use code for PKCE exchange.
+4. **Routing.** Wallet data, grants, revocations, approvals, event logs and freeze state live in the wallet coordinator. Device requests include a route bound into the signed Worker identifier. The public route in scoped OAuth codes, tokens and WebSocket tickets selects the coordinator that verifies the entire credential. Existing private admin pairings and unprefixed credentials continue to use the original coordinator. No new browser invitation grants membership in a prior wallet.
+5. **Replacement.** Restoring wallet keys on a new installation does not import old app permissions or inbox history. Revoke old connections before replacing a phone.
 
 ---
 
@@ -186,7 +186,7 @@ The approval screen strictly separates:
 
 ### 6.1 Cloudflare Resources (Honest Inventory)
 - **1 Cloudflare Worker** (Workers Paid recommended for reliable CPU + `webcrypto_modern_algorithms`)
-- **1 SQLite-backed Durable Object (`WalletCoordinatorDO`)** with earliest-due-job `alarm()` scheduler + transactional outbox
+- **1 SQLite-backed Durable Object namespace (`WalletCoordinatorDO`), with a root directory and separate wallet instances** with earliest-due-job `alarm()` scheduler + transactional outbox
 - **1 KV Namespace (`OAUTH_KV`)** for `@cloudflare/workers-oauth-provider` *(revocation and freeze are ALWAYS checked synchronously in `WalletCoordinatorDO`!)*
 - **1–2 RPC Providers** + **1 DEX Aggregator** (0x v2 for v1) + **1 Optional Risk Provider** (GoPlus / Alchemy — no enterprise-gated Blockaid/Blowfish hard dependency!)
 

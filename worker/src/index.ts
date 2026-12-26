@@ -8,6 +8,7 @@ import {
   handleOAuthToken,
   handleProtectedResourceMetadata,
 } from "./auth/oauth.js";
+import { routeRequest } from "./auth/wallet-route.js";
 import { getPqBackendInfo } from "./crypto/pq.js";
 import { WalletCoordinatorDO } from "./do/coordinator.js";
 import { handleMcpRequest } from "./mcp/server.js";
@@ -59,7 +60,7 @@ export default {
           "access-control-allow-origin": "*",
           "access-control-allow-methods": "GET, POST, DELETE, OPTIONS",
           "access-control-allow-headers":
-            "Accept, Authorization, Content-Type, Idempotency-Key, Mcp-Protocol-Version, Mcp-Session-Id, X-Postkey-Device-Id, X-Postkey-Timestamp, X-Postkey-Nonce, X-Postkey-Signature",
+            "Accept, Authorization, Content-Type, Idempotency-Key, Mcp-Protocol-Version, Mcp-Session-Id, X-Postkey-Wallet, X-Postkey-Device-Id, X-Postkey-Timestamp, X-Postkey-Nonce, X-Postkey-Signature",
           "access-control-expose-headers": "WWW-Authenticate, Mcp-Protocol-Version, Mcp-Session-Id",
           "access-control-max-age": "600",
         },
@@ -122,17 +123,17 @@ export default {
 
       // Streamable HTTP MCP Endpoint (negotiates 2024-11-05..2026-07-28)
       if (path === "/mcp") {
-        return withSecurityHeaders(await handleMcpRequest(request, env), true);
+        return withSecurityHeaders(await handleMcpRequest(request, routeRequest(request, env)), true);
       }
 
       // Paired Mobile Device Endpoints (`/v1/device/*`)
       if (path.startsWith("/v1/device/")) {
-        return withSecurityHeaders(await handleDeviceRoutes(request, env), true);
+        return withSecurityHeaders(await handleDeviceRoutes(request, routeRequest(request, env)), true);
       }
 
       // Agent / CLI REST + WebSocket Hibernation (`/v1/*`)
       if (path.startsWith("/v1/")) {
-        const resp = await handleAgentRoutes(request, env);
+        const resp = await handleAgentRoutes(request, routeRequest(request, env));
         return withSecurityHeaders(resp, true);
       }
 

@@ -1,649 +1,605 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Consumer-grade, jargon-free 3-step wallet setup supporting BOTH Standard Wallet and Smart Wallet.
-///
-/// Security invariants preserved 100%:
-/// - Standard Wallet Receive/Deposit QR stays strictly LOCKED until offline backup decryption check passes!
-/// - Plaintext backup file contents are NEVER dumped directly on screen (native `.fileExporter` saves
-///   `Postkey-Backup.postkey`; advanced manual copy uses local-only 2-minute expiring pasteboard).
-/// - Every step has an explicit Back action (zero dead-end traps).
 public struct OnboardingView: View {
     @Bindable public var viewModel: OnboardingViewModel
 
-    @State private var showRestoreSheet: Bool = false
-    @State private var showBackupFileExporter: Bool = false
-    @State private var showVerifyFileImporter: Bool = false
-    @State private var showAdvancedBackupCopy: Bool = false
-    @State private var showStartOverConfirm: Bool = false
-    @State private var copiedBackupFeedback: Bool = false
-    @State private var reexportPassphrase: String = ""
-    @State private var importedVerifyKitJson: String?
-    @State private var importedVerifyFileName: String?
+    @State private var showRestore = false
+    @State private var showReset = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var confirmPassword: Bool
 
     public var body: some View {
         NavigationStack {
             Group {
                 switch viewModel.step {
                 case .welcome:
-                    welcomeStep
+                    welcome
                 case .setupStandardPassword:
-                    standardPasswordStep
+                    password
                 case .setupSmartWallet:
-                    smartWalletStep
+                    ledger
                 case .saveAndVerifyBackup:
-                    saveAndVerifyBackupStep
+                    BackupSetup(viewModel: viewModel) { showReset = true }
                 }
             }
+            .foregroundStyle(PostkeyTheme.textPrimary)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .sheet(isPresented: $showRestoreSheet) {
-                OfflineRestoreModalSheet(viewModel: viewModel)
+            .toolbar(viewModel.step == .welcome ? .hidden : .visible, for: .navigationBar)
+            .toolbar {
+                if viewModel.step == .setupStandardPassword || viewModel.step == .setupSmartWallet {
+                    ToolbarItem(placement: .topBarLeading) {
+                        BackButton { viewModel.goBack() }
+                            .disabled(viewModel.isBusy)
+                    }
+                }
             }
-            .confirmationDialog(
-                "Start setup over?",
-                isPresented: $showStartOverConfirm,
-                titleVisibility: .visible
-            ) {
-                Button("Start Over", role: .destructive) {
-                    importedVerifyKitJson = nil
-                    importedVerifyFileName = nil
+            .sheet(isPresented: $showRestore, onDismiss: {
+                viewModel.restorePassphrase = ""
+                viewModel.restoreKitJson = ""
+                viewModel.restoreFileName = nil
+                viewModel.errorMessage = nil
+            }) {
+                BackupImportSheet(
+                    backup: $viewModel.restoreKitJson, fileName: $viewModel.restoreFileName,
+                    password: $viewModel.restorePassphrase, error: $viewModel.errorMessage,
+                    isBusy: viewModel.isBusy, replacingWallet: false,
+                    open: viewModel.loadBackupFileForRestore,
+                    restore: { await viewModel.restoreOfflineFromKit() }
+                )
+            }
+            .confirmationDialog("Start over?", isPresented: $showReset, titleVisibility: .visible) {
+                Button("Remove unfinished wallet", role: .destructive) {
                     viewModel.resetUnverifiedWalletAndGoBack()
                 }
-                Button("Keep Going", role: .cancel) {}
+                Button("Keep setting up", role: .cancel) {}
             } message: {
-                Text("This wallet hasn't been funded yet. Starting over lets you pick a different wallet type or backup password.")
+                Text("This removes the unfinished wallet from this iPhone. You’ll need its backup and password to restore it.")
             }
         }
-        .preferredColorScheme(.dark)
+        .tint(PostkeyTheme.accent)
     }
 
-    // MARK: - Step 1: Welcome & Wallet Type Choice
+    // MARK: - Welcome
 
-    private var welcomeStep: some View {
-        AdaptivePageContainer(spacing: 22) {
-            VStack(alignment: .leading, spacing: 14) {
-                stepBadge(current: 1, total: 3)
+    private var welcome: some View {
+        GeometryReader { bounds in
+            let space = bounds.size.height
+            let compact = space < 680
+            let split = bounds.postkeyDivision
+            let wide = split.map { $0.width < $0.height } ?? (bounds.size.width >= 600 && !typeSize.isAccessibilitySize)
+            let tall = split.map { $0.width > $0.height } ?? false
+            let pane = tall ? (split?.minY ?? 0) - 24 : space - 48
+            let artworkHeight = max(124, min(wide || tall ? 410 : 340, pane * (wide || tall ? 0.66 : 0.39)))
 
-                ZStack {
-                    Circle()
-                        .fill(
-                            RadialGradient(
-                                colors: [PostkeyTheme.cyan.opacity(0.28), PostkeyTheme.accent.opacity(0.06)],
-                                center: .center,
-                                startRadius: 4,
-                                endRadius: 36
-                            )
-                        )
-                        .frame(width: 64, height: 64)
-                    Image(systemName: "key.shield.fill")
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(PostkeyTheme.cyan)
+            AdaptiveColumns {
+                VStack(alignment: .leading, spacing: compact ? 16 : 24) {
+                    PostkeyWordmark()
+                    WelcomePass()
+                        .frame(height: artworkHeight)
                 }
-
-                Text("Welcome to Postkey")
-                    .font(.system(size: 32, weight: .bold, design: .rounded))
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-
-                Text("Let AI agents check balances and draft transactions, while only your phone can approve and send funds.")
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.top, 8)
-
-            VStack(spacing: 12) {
-                walletOptionCard(
-                    mode: .standardEOA,
-                    title: "Standard Wallet",
-                    badge: "Recommended",
-                    icon: "wallet.bifold.fill",
-                    summary: "Simple setup · Works with Phantom & MetaMask.",
-                    detail: "Protected by Face ID with an encrypted backup file you save once."
-                )
-
-                walletOptionCard(
-                    mode: .smartAccountP256,
-                    title: "Smart Wallet",
-                    badge: "Hardware Backup",
-                    icon: "cpu.fill",
-                    summary: "Hardware security chip lock + offline Ledger backup.",
-                    detail: "Best if you already have a Ledger hardware wallet."
-                )
-            }
-
-            if let err = viewModel.errorMessage {
-                PostkeyBanner(.error, title: "Couldn't continue", message: err)
-            }
-        } footer: {
-            StickyActionBar {
-                PostkeyPrimaryButton("Continue", icon: "arrow.right") {
-                    viewModel.proceedFromWelcome()
-                }
-                Button {
-                    viewModel.errorMessage = nil
-                    showRestoreSheet = true
-                } label: {
-                    Text("Restore an existing wallet")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(PostkeyTheme.cyan)
-                        .padding(.vertical, 6)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func walletOptionCard(
-        mode: PocketMode,
-        title: String,
-        badge: String,
-        icon: String,
-        summary: String,
-        detail: String
-    ) -> some View {
-        let selected = viewModel.selectedMode == mode
-        return Button {
-            withAnimation(.easeInOut(duration: 0.16)) {
-                viewModel.selectedMode = mode
-            }
-        } label: {
-            HStack(alignment: .top, spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(selected ? PostkeyTheme.accent.opacity(0.22) : PostkeyTheme.surfaceElevated)
-                        .frame(width: 44, height: 44)
-                    Image(systemName: icon)
-                        .font(.title3)
-                        .foregroundStyle(selected ? PostkeyTheme.cyan : PostkeyTheme.textSecondary)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        Text(title)
-                            .font(.headline)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
-                            .foregroundStyle(selected ? PostkeyTheme.accent : PostkeyTheme.textMuted)
-                    }
-                    PostkeyStatusBadge(badge, color: selected ? PostkeyTheme.cyan : PostkeyTheme.textSecondary)
-                        .fixedSize(horizontal: true, vertical: false)
-                    Text(summary)
-                        .font(.subheadline)
-                        .foregroundStyle(PostkeyTheme.textPrimary.opacity(0.9))
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(detail)
-                        .font(.caption)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                selected ? PostkeyTheme.accent.opacity(0.10) : PostkeyTheme.surface,
-                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(selected ? PostkeyTheme.accent : PostkeyTheme.border, lineWidth: selected ? 1.8 : 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    // MARK: - Step 2A: Standard Wallet Backup Password
-
-    private var standardPasswordStep: some View {
-        AdaptivePageContainer(spacing: 20) {
-            VStack(alignment: .leading, spacing: 8) {
-                stepBadge(current: 2, total: 3)
-                Text("Create a Backup Password")
-                    .font(.title.bold())
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text("This password locks your encrypted wallet backup file. Keep it in a password manager — Postkey never sees or stores it.")
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-
-            PostkeyCard {
-                PostkeyInputBox("Backup Password (12+ characters)") {
-                    SecureField("Enter a strong password", text: $viewModel.recoveryPassphrase)
-                        .textContentType(.newPassword)
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    GeometryReader { geo in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(PostkeyTheme.surfaceElevated)
-                            Capsule()
-                                .fill(strengthColor)
-                                .frame(width: max(8, geo.size.width * viewModel.passwordStrengthProgress))
-                        }
-                    }
-                    .frame(height: 6)
-
-                    Text(viewModel.passwordStrengthLabel)
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(strengthColor)
-                }
-
-                PostkeyInputBox("Confirm Password") {
-                    SecureField("Re-enter password", text: $viewModel.confirmPassphrase)
-                        .textContentType(.newPassword)
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-            }
-
-            PostkeyBanner(
-                .info,
-                title: "Separate spending wallet",
-                message: "Only fund this wallet with what you want your AI agents to spend. Keep your main savings elsewhere."
-            )
-
-            if let err = viewModel.errorMessage {
-                PostkeyBanner(.error, title: "Check your password", message: err)
-            }
-        } footer: {
-            StickyActionBar {
-                PostkeyPrimaryButton(
-                    "Create Wallet & Backup",
-                    icon: "lock.shield.fill",
-                    isLoading: viewModel.isBusy
-                ) {
-                    Task { await viewModel.createStandardPocket() }
-                }
-                .disabled(viewModel.isBusy)
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    viewModel.goBack()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                        Text("Back")
-                    }
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-            }
-        }
-    }
-
-    private var strengthColor: Color {
-        if viewModel.recoveryPassphrase.count < 12 { return PostkeyTheme.amber }
-        if viewModel.recoveryPassphrase.count >= 16 { return PostkeyTheme.emerald }
-        return PostkeyTheme.cyan
-    }
-
-    // MARK: - Step 2B: Smart Wallet Setup
-
-    private var smartWalletStep: some View {
-        AdaptivePageContainer(spacing: 20) {
-            VStack(alignment: .leading, spacing: 8) {
-                stepBadge(current: 2, total: 2)
-                Text("Set Up Smart Wallet")
-                    .font(.title.bold())
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text("Your iPhone's security chip signs everyday approvals. Your offline Ledger wallet serves as your recovery backup.")
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-
-            PostkeyCard {
-                PostkeyInputBox("Ledger Backup Address") {
-                    TextField("0x… (checksummed Ethereum address)", text: $viewModel.ledgerBackupOwnerAddress)
-                        .font(.system(.callout, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-
-                PostkeyInputBox("Account Factory Contract Address") {
-                    TextField("0x… (deployed PostkeyAccountFactory)", text: $viewModel.smartAccountFactoryAddress)
-                        .font(.system(.callout, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-            }
-
-            if let err = viewModel.errorMessage {
-                PostkeyBanner(.error, title: "Couldn't create Smart Wallet", message: err)
-            }
-        } footer: {
-            StickyActionBar {
-                PostkeyPrimaryButton(
-                    "Create Smart Wallet",
-                    icon: "cpu.fill",
-                    isLoading: viewModel.isBusy
-                ) {
-                    viewModel.createSmartPocket()
-                }
-                .disabled(viewModel.isBusy)
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    viewModel.goBack()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                        Text("Back")
-                    }
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-            }
-        }
-    }
-
-    // MARK: - Step 3: Save Backup File & Confirm Unlock
-
-    private var saveAndVerifyBackupStep: some View {
-        AdaptivePageContainer(spacing: 18) {
-            VStack(alignment: .leading, spacing: 8) {
-                stepBadge(current: 3, total: 3)
-                Text("Save & Test Your Backup")
-                    .font(.title.bold())
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text("Save your encrypted backup file to Apple Files, iCloud Drive, or 1Password, then confirm your password once to unlock your wallet.")
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-
-            if let addr = viewModel.pendingWalletAddress {
-                HStack(spacing: 8) {
-                    Text("New wallet:")
-                        .font(.caption)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                    PostkeyAddressPill(addr)
-                    Spacer()
-                }
-            }
-
-            // Card 1: Save Backup File (NEVER dumps raw JSON!)
-            PostkeyCard(
-                borderColor: viewModel.hasSavedBackupFile ? PostkeyTheme.emerald.opacity(0.6) : PostkeyTheme.border
-            ) {
-                HStack {
-                    Text("1. Save your backup file")
-                        .font(.headline)
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                    Spacer()
-                    if viewModel.hasSavedBackupFile {
-                        PostkeyStatusBadge("Saved", color: PostkeyTheme.emerald)
-                    }
-                }
-
-                if viewModel.generatedRecoveryKitJson != nil {
-                    Text("Stores an encrypted file (`Postkey-Backup.postkey`) locked with the password you just created.")
-                        .font(.caption)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-
-                    PostkeySecondaryButton(
-                        viewModel.hasSavedBackupFile ? "Save Backup File Again" : "Save Backup File",
-                        icon: "square.and.arrow.down.fill",
-                        foreground: PostkeyTheme.cyan
-                    ) {
-                        showBackupFileExporter = true
-                    }
-
-                    DisclosureGroup(isExpanded: $showAdvancedBackupCopy) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Prefer pasting directly into a password manager note? Copies locally to this iPhone only and clears automatically in 2 minutes.")
-                                .font(.caption2)
-                                .foregroundStyle(PostkeyTheme.textSecondary)
-                            Button {
-                                if let kit = viewModel.generatedRecoveryKitJson {
-                                    SensitivePasteboard.copy(kit, ttlSeconds: 120)
-                                    copiedBackupFeedback = true
-                                    viewModel.hasSavedBackupFile = true
-                                }
-                            } label: {
-                                Label(
-                                    copiedBackupFeedback ? "Copied (clears in 2 min)" : "Copy Backup Text (Local Only)",
-                                    systemImage: copiedBackupFeedback ? "checkmark" : "doc.on.doc"
-                                )
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(PostkeyTheme.cyan)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .padding(.top, 6)
-                    } label: {
-                        Text("Advanced backup options")
-                            .font(.caption.weight(.medium))
+                .frame(minHeight: wide ? max(0, pane) : 0)
+            } detail: {
+                VStack(alignment: .leading, spacing: compact ? 18 : 28) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Approve payments on your iPhone.")
+                            .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                            .tracking(-0.8)
+                            .accessibilityAddTraits(.isHeader)
+                        Text("Create or restore a wallet. To connect Grok Bot or Claude, scan the QR code in your browser.")
                             .foregroundStyle(PostkeyTheme.textSecondary)
+                            .lineSpacing(3)
                     }
-                } else {
-                    Text("App was reopened before verification finished. Re-enter a backup password to generate your backup file with Face ID, or choose the file you already saved.")
-                        .font(.caption)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
 
-                    PostkeyInputBox("Backup Password (12+ chars)") {
-                        SecureField("Enter password", text: $reexportPassphrase)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                    }
-
-                    PostkeySecondaryButton("Re-create Backup File (Face ID)", icon: "faceid", foreground: PostkeyTheme.cyan) {
-                        let pw = reexportPassphrase
-                        reexportPassphrase = ""
-                        Task { await viewModel.regenerateUnverifiedBackupWithFaceID(passphrase: pw) }
-                    }
-                    .disabled(viewModel.isBusy)
-                }
-            }
-            .fileExporter(
-                isPresented: $showBackupFileExporter,
-                document: PostkeyBackupDocument(content: viewModel.generatedRecoveryKitJson ?? ""),
-                contentType: .data,
-                defaultFilename: "Postkey-Backup.postkey"
-            ) { result in
-                switch result {
-                case .success:
-                    viewModel.hasSavedBackupFile = true
-                    viewModel.errorMessage = nil
-                    viewModel.statusMessage = "Backup saved as Postkey-Backup.postkey."
-                case .failure(let error):
-                    viewModel.errorMessage = "Could not save backup file: \(error.localizedDescription)"
-                }
-            }
-
-            // Card 2: Quick Backup Check
-            PostkeyCard {
-                Text("2. Confirm you can unlock it")
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text("Re-enter your backup password so Postkey can verify your backup works before you deposit any funds.")
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-
-                PostkeyInputBox("Backup Password") {
-                    SecureField("Re-enter your backup password", text: $viewModel.verificationReentryPassphrase)
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-
-                Button {
-                    showVerifyFileImporter = true
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: importedVerifyFileName != nil ? "checkmark.circle.fill" : "folder")
-                        Text(importedVerifyFileName.map { "Verifying file: \($0)" } ?? "Optional: Verify directly from saved file")
-                    }
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(importedVerifyFileName != nil ? PostkeyTheme.emerald : PostkeyTheme.textSecondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .fileImporter(
-                isPresented: $showVerifyFileImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        do {
-                            let text = try SafeBackupFileReader.readUtf8File(url: url)
-                            importedVerifyKitJson = text
-                            importedVerifyFileName = url.lastPathComponent
-                            viewModel.hasSavedBackupFile = true
+                    VStack(spacing: 10) {
+                        PostkeyPrimaryButton("Create a wallet", icon: "plus") { start(.standardEOA) }
+                        PostkeySecondaryButton("Restore from backup", icon: "arrow.counterclockwise") {
                             viewModel.errorMessage = nil
-                        } catch {
-                            viewModel.errorMessage = error.localizedDescription
+                            showRestore = true
                         }
+                        Button("Use a Ledger for recovery") { start(.smartAccountP256) }
+                            .font(.subheadline.weight(.medium))
+                            .frame(minHeight: 44)
                     }
-                case .failure(let error):
-                    viewModel.errorMessage = "Could not open backup file: \(error.localizedDescription)"
                 }
-            }
-
-            if let status = viewModel.statusMessage {
-                PostkeyBanner(.success, title: status)
-            }
-            if let err = viewModel.errorMessage {
-                PostkeyBanner(.error, title: "Verification failed", message: err)
-            }
-        } footer: {
-            let canConfirm = (viewModel.hasSavedBackupFile || importedVerifyKitJson != nil) && !viewModel.isBusy
-            StickyActionBar {
-                if !viewModel.hasSavedBackupFile && importedVerifyKitJson == nil {
-                    Text("Save your backup file in Step 1 first to enable confirmation.")
-                        .font(.caption)
-                        .foregroundStyle(PostkeyTheme.amber)
-                }
-                PostkeyPrimaryButton(
-                    "Confirm & Open Wallet",
-                    icon: "checkmark.shield.fill",
-                    tint: canConfirm ? PostkeyTheme.emerald : PostkeyTheme.surfaceElevated,
-                    isLoading: viewModel.isBusy
-                ) {
-                    Task { await viewModel.verifyBackupBeforeFunding(overrideKitJson: importedVerifyKitJson) }
-                }
-                .disabled(!canConfirm)
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    showStartOverConfirm = true
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "chevron.left")
-                        Text("Back")
-                    }
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                }
+                .frame(minHeight: wide ? max(0, pane) : 0)
             }
         }
     }
 
-    private func stepBadge(current: Int, total: Int) -> some View {
-        Text("STEP \(current) OF \(total)")
-            .font(.caption2.weight(.bold))
-            .tracking(1.0)
-            .foregroundStyle(PostkeyTheme.cyan)
+    private func start(_ mode: PocketMode) {
+        viewModel.selectedMode = mode
+        viewModel.proceedFromWelcome()
+    }
+
+    // MARK: - Standard wallet
+
+    private var password: some View {
+        AdaptiveColumns {
+            SetupHeading(
+                icon: "lock.fill", step: 1,
+                title: "Set a backup password",
+                subtitle: "If you lose this iPhone, you’ll need your backup file and this password to get your wallet back."
+            )
+        } detail: {
+            PostkeyCard {
+                PostkeyInputBox("Backup password") {
+                    SecureField("At least 12 characters", text: $viewModel.recoveryPassphrase)
+                        .textContentType(.newPassword)
+                        .submitLabel(.next)
+                        .onSubmit { confirmPassword = true }
+                }
+                PostkeyInputBox("Confirm password") {
+                    SecureField("Enter it again", text: $viewModel.confirmPassphrase)
+                        .textContentType(.newPassword)
+                        .focused($confirmPassword)
+                        .submitLabel(.done)
+                }
+                if !viewModel.recoveryPassphrase.isEmpty {
+                    let longEnough = viewModel.recoveryPassphrase.count >= 12
+                    let matches = viewModel.confirmPassphrase == viewModel.recoveryPassphrase
+                    Label(longEnough ? "12 or more characters" : viewModel.passwordStrengthLabel,
+                          systemImage: longEnough ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(longEnough ? PostkeyTheme.emerald : PostkeyTheme.textSecondary)
+                        .font(.footnote.weight(.medium))
+                    Label(matches ? "Passwords match" : "Enter the same password twice",
+                          systemImage: matches ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(matches ? PostkeyTheme.emerald : PostkeyTheme.textSecondary)
+                        .font(.footnote.weight(.medium))
+                }
+            }
+            Text("Save the password in a password manager. Postkey can’t reset it.")
+                .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+            SetupError(title: "Couldn’t create your wallet", message: viewModel.errorMessage)
+            PostkeyPrimaryButton("Create wallet", icon: "lock", isLoading: viewModel.isBusy) {
+                Task { await viewModel.createStandardPocket() }
+            }
+            .disabled(viewModel.recoveryPassphrase.count < 12 || viewModel.recoveryPassphrase != viewModel.confirmPassphrase)
+        }
+        .disabled(viewModel.isBusy)
+        .navigationTitle("New wallet")
+    }
+
+    // MARK: - Ledger recovery
+
+    private var ledger: some View {
+        AdaptiveColumns {
+            SetupHeading(
+                icon: "key.fill",
+                title: "Recover with Ledger",
+                subtitle: "Approve payments with your iPhone and use your Ledger for recovery. You’ll need your Ledger and a deployed Postkey account factory."
+            )
+        } detail: {
+            PostkeyCard {
+                addressInput("Ledger recovery address", value: $viewModel.ledgerBackupOwnerAddress)
+                Text("Check this Ethereum address on your Ledger. Its owner can recover your wallet.")
+                    .font(.subheadline)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+                Divider()
+                addressInput("Account factory address", value: $viewModel.smartAccountFactoryAddress)
+                Text("Use the contract address from your PostkeyAccountFactory deployment.")
+                    .font(.subheadline)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+            }
+            SetupError(title: "Couldn’t create your smart wallet", message: viewModel.errorMessage)
+            PostkeyPrimaryButton("Create smart wallet", icon: "key", isLoading: viewModel.isBusy) {
+                viewModel.createSmartPocket()
+            }
+        }
+        .disabled(viewModel.isBusy)
+        .navigationTitle("Ledger setup")
+    }
+
+    private func addressInput(_ title: String, value: Binding<String>) -> some View {
+        PostkeyInputBox(title) {
+            TextField("0x…", text: value, axis: .vertical)
+                .font(.system(.callout, design: .monospaced))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .accessibilityLabel(title)
+        }
     }
 }
 
-// MARK: - Offline Restore Modal Sheet (Always Has Top-Left Cancel!)
+// MARK: - Save, resume and verify
 
-private struct OfflineRestoreModalSheet: View {
+private struct BackupSetup: View {
     @Bindable var viewModel: OnboardingViewModel
+    let requestReset: () -> Void
+
+    @State private var showExporter = false
+    @State private var showImporter = false
+    @State private var copied = false
+    @State private var newPassword = ""
+    @State private var importedBackup: String?
+    @State private var fileName: String?
+
+    private var verifying: Bool { viewModel.hasSavedBackupFile || importedBackup != nil }
+
+    var body: some View {
+        AdaptiveColumns {
+            if verifying {
+                SetupHeading(
+                    icon: "checkmark.shield.fill", step: 3,
+                    title: "Check your backup",
+                    subtitle: "Enter your password one last time to make sure you can recover this wallet."
+                )
+            } else {
+                SetupHeading(
+                    icon: "doc.badge.arrow.up.fill", step: 2,
+                    title: "Save your backup",
+                    subtitle: "Choose a private place you can reach if you lose this iPhone. Keep the password separate from the file."
+                )
+            }
+        } detail: {
+            if verifying {
+                verification
+            } else if viewModel.generatedRecoveryKitJson != nil {
+                save
+            } else {
+                resume
+            }
+            SetupError(title: "Couldn’t finish setup", message: viewModel.errorMessage)
+        }
+        .id(verifying)
+        .disabled(viewModel.isBusy)
+        .navigationTitle("New wallet")
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                BackButton {
+                    if verifying {
+                        importedBackup = nil
+                        fileName = nil
+                        copied = false
+                        viewModel.verificationReentryPassphrase = ""
+                        viewModel.hasSavedBackupFile = false
+                        viewModel.errorMessage = nil
+                    } else {
+                        requestReset()
+                    }
+                }
+                .disabled(viewModel.isBusy)
+            }
+        }
+        .fileExporter(
+            isPresented: $showExporter,
+            document: PostkeyBackupDocument(content: viewModel.generatedRecoveryKitJson ?? ""),
+            contentType: .data,
+            defaultFilename: "Postkey-Backup.postkey"
+        ) { result in
+            do {
+                fileName = try result.get().lastPathComponent
+                viewModel.hasSavedBackupFile = true
+                viewModel.errorMessage = nil
+            } catch {
+                viewModel.errorMessage = "Couldn’t save the file. \(error.localizedDescription)"
+            }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { result in
+            do {
+                let url = try result.get()
+                importedBackup = try SafeBackupFileReader.readUtf8File(url: url)
+                fileName = url.lastPathComponent
+                newPassword = ""
+                viewModel.verificationReentryPassphrase = ""
+                viewModel.errorMessage = nil
+            } catch {
+                viewModel.errorMessage = "Couldn’t open the file. \(error.localizedDescription)"
+            }
+        }
+    }
+
+    @ViewBuilder private var save: some View {
+        PostkeyCard {
+            BackupFileLabel(name: "Postkey-Backup.postkey")
+            Divider()
+            Text("Never send this file in a chat or share it with an AI app.")
+                .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+        }
+        PostkeyPrimaryButton("Save to Files", icon: "square.and.arrow.down") {
+            showExporter = true
+        }
+        DisclosureGroup("Save as text instead") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Paste the encrypted backup into a private note in your password manager. The copy stays on this iPhone for two minutes.")
+                    .font(.subheadline)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+                PostkeySecondaryButton(copied ? "Copy again" : "Copy backup text", icon: "doc.on.doc") {
+                    guard let kit = viewModel.generatedRecoveryKitJson else { return }
+                    SensitivePasteboard.copy(kit, ttlSeconds: 120)
+                    copied = true
+                }
+                if copied {
+                    PostkeySecondaryButton("I saved the text", icon: "checkmark") {
+                        viewModel.errorMessage = nil
+                        viewModel.hasSavedBackupFile = true
+                    }
+                }
+            }
+            .padding(.top, 10)
+        }
+        .font(.subheadline.weight(.medium))
+        .frame(minHeight: 44)
+    }
+
+    @ViewBuilder private var resume: some View {
+        PostkeyCard {
+            Text("Already saved a copy?").font(.headline)
+            Text("Choose your wallet’s backup file to finish setup.")
+                .font(.subheadline)
+                .foregroundStyle(PostkeyTheme.textSecondary)
+            PostkeyPrimaryButton("Choose backup file", icon: "folder") { showImporter = true }
+        }
+        PostkeyCard {
+            Text("Need a new file?").font(.headline)
+            Text("Choose a password for a fresh copy of this wallet’s backup.")
+                .font(.subheadline)
+                .foregroundStyle(PostkeyTheme.textSecondary)
+            PostkeyInputBox("Backup password") {
+                SecureField("At least 12 characters", text: $newPassword)
+                    .textContentType(.newPassword)
+            }
+            PostkeySecondaryButton("Make a new backup", icon: "lock.open") {
+                let password = newPassword
+                newPassword = ""
+                Task { await viewModel.regenerateUnverifiedBackupWithFaceID(passphrase: password) }
+            }
+            if viewModel.isBusy { ProgressView("Preparing backup…") }
+        }
+    }
+
+    @ViewBuilder private var verification: some View {
+        PostkeyCard {
+            BackupFileLabel(name: fileName ?? "Backup text")
+            Divider()
+            PostkeyInputBox("Backup password") {
+                SecureField("Enter your password", text: $viewModel.verificationReentryPassphrase)
+                    .textContentType(.password)
+            }
+        }
+        PostkeyPrimaryButton("Verify and open wallet", icon: "checkmark", isLoading: viewModel.isBusy) {
+            Task { await viewModel.verifyBackupBeforeFunding(overrideKitJson: importedBackup) }
+        }
+        .disabled(viewModel.verificationReentryPassphrase.isEmpty)
+        Button(importedBackup == nil ? "Check a saved file instead" : "Choose another file") {
+            showImporter = true
+        }
+        .font(.subheadline.weight(.semibold))
+        .frame(maxWidth: .infinity, minHeight: 44)
+        Text("Keep savings separate. Only add what you plan to spend.")
+            .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
+    }
+}
+
+private struct SetupError: View {
+    let title: String
+    let message: String?
+
+    var body: some View {
+        if let message {
+            PostkeyBanner(.error, title: title, message: message)
+        }
+    }
+}
+
+private struct BackButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Label("Back", systemImage: "chevron.left").labelStyle(.iconOnly)
+        }
+    }
+}
+
+// MARK: - Private file import used for setup and recovery
+
+struct BackupImportSheet: View {
+    @Binding var backup: String
+    @Binding var fileName: String?
+    @Binding var password: String
+    @Binding var error: String?
+    let isBusy: Bool
+    let replacingWallet: Bool
+    let open: (URL) -> Void
+    let restore: () async -> Void
+
     @Environment(\.dismiss) private var dismiss
-    @State private var showFileImporter: Bool = false
-    @State private var showPasteFallback: Bool = false
+    @State private var showImporter = false
+    @State private var useText = false
+    @State private var confirmReplacement = false
 
     var body: some View {
         NavigationStack {
-            AdaptivePageContainer(spacing: 18) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Restore Your Wallet")
-                        .font(.title2.bold())
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                    Text("Works completely offline — choose your saved Postkey backup file and enter your backup password.")
-                        .font(.subheadline)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                }
-
+            AdaptiveColumns {
+                SetupHeading(icon: "arrow.counterclockwise",
+                             title: "Restore your wallet",
+                             subtitle: "Open your saved backup and enter its password. You can do this offline.")
+            } detail: {
                 PostkeyCard {
-                    PostkeySecondaryButton(
-                        viewModel.restoreFileName.map { "Selected: \($0)" } ?? "Choose Backup File",
-                        icon: viewModel.restoreFileName != nil ? "checkmark.doc.fill" : "folder.fill",
-                        foreground: viewModel.restoreFileName != nil ? PostkeyTheme.emerald : PostkeyTheme.cyan
-                    ) {
-                        showFileImporter = true
+                    Picker("Backup type", selection: $useText) {
+                        Text("File").tag(false)
+                        Text("Text").tag(true)
                     }
-
-                    DisclosureGroup(isExpanded: $showPasteFallback) {
-                        TextEditor(text: $viewModel.restoreKitJson)
-                            .font(.system(.caption, design: .monospaced))
-                            .scrollContentBackground(.hidden)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                            .frame(minHeight: 110)
-                            .padding(8)
-                            .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
-                            .padding(.top, 6)
-                    } label: {
-                        Text("Advanced: Paste backup text instead")
-                            .font(.caption)
-                            .foregroundStyle(PostkeyTheme.textSecondary)
+                    .pickerStyle(.segmented)
+                    .onChange(of: useText) { _, _ in
+                        fileName = nil
+                        backup = ""
+                        error = nil
                     }
-
-                    PostkeyInputBox("Backup Password") {
-                        SecureField("Enter your backup password", text: $viewModel.restorePassphrase)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                    }
-                }
-
-                if let err = viewModel.errorMessage {
-                    PostkeyBanner(.error, title: "Couldn't restore wallet", message: err)
-                }
-            } footer: {
-                StickyActionBar {
-                    PostkeyPrimaryButton("Restore & Lock with Face ID", icon: "faceid", isLoading: viewModel.isBusy) {
-                        Task {
-                            await viewModel.restoreOfflineFromKit()
-                            if viewModel.errorMessage == nil {
-                                dismiss()
-                            }
+                    if useText {
+                        PostkeyInputBox("Encrypted backup text") {
+                            SecureField("Paste backup text", text: $backup)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .privacySensitive()
+                        }
+                    } else {
+                        if let fileName { BackupFileLabel(name: fileName) }
+                        PostkeySecondaryButton(fileName == nil ? "Choose backup file" : "Choose another file", icon: "folder") {
+                            showImporter = true
                         }
                     }
-                    .disabled(viewModel.isBusy)
+                    PostkeyInputBox("Backup password") {
+                        SecureField("Enter password", text: $password)
+                            .textContentType(.password)
+                    }
+                }
+                SetupError(title: "Couldn’t restore your wallet", message: error)
+                PostkeyPrimaryButton("Restore wallet", icon: "lock.open", isLoading: isBusy) {
+                    if replacingWallet {
+                        confirmReplacement = true
+                    } else {
+                        submit()
+                    }
+                }
+                .disabled(backup.isEmpty || password.isEmpty)
+                .alert("Replace the wallet on this iPhone?", isPresented: $confirmReplacement) {
+                    Button("Restore wallet", role: .destructive) { submit() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("Save your current backup and password first. A different wallet will need new connections. Restoring won’t revoke apps on the old wallet.")
                 }
             }
-            .navigationTitle("Restore Wallet")
+            .disabled(isBusy)
+            .interactiveDismissDisabled(isBusy)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .foregroundStyle(PostkeyTheme.textPrimary)
+                    Button("Cancel") { dismiss() }.disabled(isBusy)
                 }
             }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        viewModel.loadBackupFileForRestore(url: url)
-                    }
-                case .failure(let error):
-                    viewModel.errorMessage = "Could not open backup file: \(error.localizedDescription)"
+            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.item]) { result in
+                fileName = nil
+                backup = ""
+                do {
+                    open(try result.get())
+                } catch {
+                    self.error = "Couldn’t open the file. \(error.localizedDescription)"
                 }
             }
         }
-        .preferredColorScheme(.dark)
+    }
+
+    private func submit() {
+        Task {
+            await restore()
+            if error == nil { dismiss() }
+        }
+    }
+}
+
+struct BackupFileLabel: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "doc.fill")
+                .font(.system(size: 30, weight: .medium))
+                .foregroundStyle(.white)
+                .frame(width: 50, height: 60)
+                .background(
+                    LinearGradient(colors: [PostkeyTheme.indigo, PostkeyTheme.ink],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 14)
+                )
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(name).font(.headline)
+                Label("Encrypted backup", systemImage: "lock.fill")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct WelcomePass: View {
+    var body: some View {
+        GeometryReader { bounds in
+            let width = min(bounds.size.width * 0.64, bounds.size.height * 1.12)
+            let pass = RoundedRectangle(cornerRadius: width * 0.09, style: .continuous)
+            ZStack {
+                LinearGradient(colors: [PostkeyTheme.ink, PostkeyTheme.indigo.opacity(0.8), PostkeyTheme.ink],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                PostkeyWave().opacity(0.75)
+                pass.fill(LinearGradient(colors: [.white, PostkeyTheme.periwinkle],
+                                         startPoint: .topTrailing, endPoint: .bottomLeading))
+                    .frame(width: width, height: width * 0.625)
+                    .rotationEffect(.degrees(9))
+                    .offset(y: -width * 0.064)
+                ZStack {
+                    LinearGradient(colors: [PostkeyTheme.indigo, PostkeyTheme.ink],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing)
+                    PostkeyWave()
+                        .scaleEffect(1.35).offset(y: width * 0.18)
+                    PostkeyMark()
+                        .foregroundStyle(.white)
+                        .frame(width: width * 0.17, height: width * 0.17)
+                        .padding(width * 0.085)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
+                .frame(width: width, height: width * 0.625)
+                .clipShape(pass)
+                .overlay(pass.strokeBorder(.white.opacity(0.5), lineWidth: 1))
+                .rotationEffect(.degrees(-8))
+                .offset(y: width * 0.05)
+                .shadow(color: PostkeyTheme.ink.opacity(0.36), radius: 14, y: 10)
+
+                Image(systemName: "checkmark")
+                    .font(.system(size: width * 0.11, weight: .bold, design: .rounded))
+                    .foregroundStyle(PostkeyTheme.indigo)
+                    .frame(width: width * 0.25, height: width * 0.25)
+                    .background(.white, in: Circle())
+                    .overlay(Circle().stroke(.white.opacity(0.35), lineWidth: 7))
+                    .offset(x: width * 0.44, y: width * 0.22)
+            }
+        }
+        .background(PostkeyTheme.ink)
+        .clipShape(RoundedRectangle(cornerRadius: 32, style: .continuous))
+        .accessibilityHidden(true)
+    }
+}
+
+struct SetupHeading: View {
+    let icon: String
+    var step: Int?
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 16) {
+                Image(systemName: icon)
+                    .font(.title2.weight(.medium))
+                    .foregroundStyle(PostkeyTheme.accent)
+                    .frame(width: 54, height: 54)
+                    .background(PostkeyTheme.accent.opacity(0.1), in: RoundedRectangle(cornerRadius: 17))
+                    .accessibilityHidden(true)
+                if let step {
+                    HStack(spacing: 5) {
+                        ForEach(1...3, id: \.self) { index in
+                            Capsule()
+                                .fill(index <= step ? PostkeyTheme.accent : PostkeyTheme.border)
+                                .frame(height: 5)
+                        }
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Step \(step) of 3")
+                }
+            }
+            Text(title)
+                .font(.system(.largeTitle, design: .rounded, weight: .bold))
+                .tracking(-0.65)
+                .foregroundStyle(PostkeyTheme.textPrimary)
+                .accessibilityAddTraits(.isHeader)
+            Text(subtitle)
+                .font(.body)
+                .lineSpacing(3)
+                .foregroundStyle(PostkeyTheme.textSecondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 }

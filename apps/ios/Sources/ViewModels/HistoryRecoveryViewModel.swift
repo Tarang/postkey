@@ -25,6 +25,10 @@ public final class HistoryRecoveryViewModel {
         container.authLog.entries.reversed()
     }
 
+    public var isPaired: Bool {
+        container.policyStore.pairedWorker != nil
+    }
+
     public var isLocalHashChainValid: Bool {
         container.authLog.isLocalChainValid
     }
@@ -42,6 +46,7 @@ public final class HistoryRecoveryViewModel {
               let handle = try? container.loadOrInitializeDeviceIdentity() else {
             return
         }
+        statusMessage = nil
         isBusy = true
         errorMessage = nil
         defer { isBusy = false }
@@ -49,12 +54,15 @@ public final class HistoryRecoveryViewModel {
         do {
             let since = workerHeadStatus?.lastSyncedSeq ?? 0
             let res = try await container.workerClient.fetchAuditEvents(sinceSeq: since, worker: worker, deviceHandle: handle)
+            guard worker == container.policyStore.pairedWorker else { return }
             workerEvents = res.events
             if let head = res.head {
                 let verified = try container.authLog.verifyAndRecordWorkerHead(head, worker: worker)
-                statusMessage = verified
-                    ? "Activity log synced and verified (#\(head.seq))."
-                    : "Warning: Server activity log verification failed or rolled back!"
+                if verified {
+                    statusMessage = "Server activity verified through event #\(head.seq)."
+                } else {
+                    errorMessage = "Couldn’t verify the latest server activity. Check the log before approving more requests."
+                }
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -62,9 +70,10 @@ public final class HistoryRecoveryViewModel {
     }
 
     public func exportReceipts() {
+        errorMessage = nil
+        exportedReceiptsJson = nil
         do {
             exportedReceiptsJson = try container.authLog.exportReceiptsJSON()
-            statusMessage = "Activity log receipts ready to copy."
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -88,7 +97,6 @@ public final class HistoryRecoveryViewModel {
             exportedRecoveryKitJson = kit
             exportPassphrase = ""
             container.authLog.append(eventType: "RECOVERY_KIT_EXPORTED", summary: "Exported encrypted wallet backup (device keys excluded)")
-            statusMessage = "Backup ready — tap Save Backup File to store it safely."
         } catch {
             if let secErr = error as? SecurityError {
                 container.biometricRecovery.handleSecurityError(secErr)
@@ -103,6 +111,8 @@ public final class HistoryRecoveryViewModel {
 
     public func loadOfflineRestoreFile(url: URL) {
         errorMessage = nil
+        offlineRestoreKitInput = ""
+        offlineRestoreFileName = nil
         do {
             offlineRestoreKitInput = try SafeBackupFileReader.readUtf8File(url: url)
             offlineRestoreFileName = url.lastPathComponent
@@ -126,16 +136,20 @@ public final class HistoryRecoveryViewModel {
                     passphrase: passphrase
                 )
             }.value
-            container.policyStore.savePocketConfiguration(restored)
+            if container.policyStore.savePocketConfiguration(restored) {
+                container.inboxService.resetForWalletChange()
+                container.authLog.resetWorkerHeadForWalletChange()
+                workerEvents = []
+            }
             container.biometricRecovery.markRecoveredWithFreshHardwareKey()
             offlineRestorePassphrase = ""
             offlineRestoreKitInput = ""
             offlineRestoreFileName = nil
             container.authLog.append(
                 eventType: "OFFLINE_RECOVERY_RESTORED",
-                summary: "Restored wallet \(restored.pocketAddress) offline and re-bound Face ID"
+                summary: "Restored wallet \(restored.pocketAddress) offline and updated biometric protection"
             )
-            statusMessage = "Restored \(restored.pocketAddress) offline and locked with Face ID."
+            statusMessage = "Wallet restored and protected with \(container.biometricRecovery.biometryDisplayName)."
         } catch {
             errorMessage = "Couldn't unlock that backup file. Double-check your backup password and try again."
         }

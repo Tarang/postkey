@@ -2,7 +2,7 @@
  * Versioned SQLite migrations for `WalletCoordinatorDO`.
  * Every migration runs idempotently inside `ctx.storage.transactionSync`.
  */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 3;
 
 export function applyMigrations(sql: SqlStorage): void {
   sql.exec(`
@@ -267,7 +267,41 @@ export function applyMigrations(sql: SqlStorage): void {
         created_at INTEGER NOT NULL
       );
     `);
+  }
 
+  if (currentVersion < 2) {
+    // Short-lived rendezvous only. Wallet state, grants and signing material
+    // never enter this directory. The browser secret is stored as a digest.
+    sql.exec(`
+      CREATE TABLE IF NOT EXISTS wallet_links (
+        consent_id TEXT PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        client_name TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        scopes_json TEXT NOT NULL,
+        code_challenge TEXT NOT NULL,
+        state TEXT,
+        verification_code TEXT NOT NULL,
+        poll_secret_hash TEXT NOT NULL,
+        expires_at INTEGER NOT NULL,
+        wallet_route TEXT,
+        ready INTEGER NOT NULL DEFAULT 0 CHECK (ready IN (0, 1)),
+        CHECK (ready = 0 OR wallet_route IS NOT NULL)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wallet_links_expires ON wallet_links (expires_at);
+    `);
+  }
+
+  if (currentVersion < 3) {
+    // Older token pairs cannot be reliably linked by client or timestamp.
+    // Keep their individual IDs and revocation semantics.
+    sql.exec(`
+      ALTER TABLE agent_tokens ADD COLUMN grant_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_agent_tokens_grant ON agent_tokens (grant_id);
+    `);
+  }
+
+  if (currentVersion < SCHEMA_VERSION) {
     sql.exec(
       "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('version', ?)",
       String(SCHEMA_VERSION)

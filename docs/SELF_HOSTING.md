@@ -1,6 +1,6 @@
 # Self-Hosting Postkey
 
-Postkey is designed to run on a **single self-hosted Cloudflare Worker** with **1 SQLite-backed Durable Object (`WalletCoordinatorDO`)** and **1 KV namespace (`OAUTH_KV`)**. Your Cloudflare Worker **never holds spending keys**; it only coordinates quotes, approvals, OAuth consent, and optional generic push notifications.
+Postkey is designed to run on a **single self-hosted Cloudflare Worker** with **one SQLite-backed Durable Object namespace (`WalletCoordinatorDO`) with an instance per linked wallet** and **1 KV namespace (`OAUTH_KV`)**. Your Cloudflare Worker **never holds spending keys**; it only coordinates quotes, approvals, OAuth consent, and optional generic push notifications.
 
 ---
 
@@ -34,17 +34,30 @@ Copy the returned namespace ID into `worker/wrangler.toml` under `[[kv_namespace
 > [!NOTE]
 > `OAUTH_KV` is used by the OAuth 2.1 + PKCE token store, while **token revocation and wallet freeze are ALWAYS checked synchronously in `WalletCoordinatorDO`** on every read and write—never trusting eventually consistent KV reads.
 
-### Step 3: Explicit Admin Bootstrap (No TOFU, No Private Keys in DO SQLite)
-Postkey never lazily generates Worker identity keys inside Durable Object SQLite. Generate the Worker's hybrid identity keypair (`Ed25519 + ML-DSA-65`) and one-time bootstrap secret locally via the admin script, then upload them as **Cloudflare Worker Secrets**:
+### Step 3: Set up a new server identity
+
+For a **new server only**, run these commands in `worker/`. Keep the original setup file on your trusted computer. The browser handles new iPhone connections without that file. Never share it or commit it. If you have already deployed your server, skip ahead to [Pair your phone](#3-pair-your-phone).
 
 ```bash
-cd worker
-pnpm run postkey-admin -- init --worker-id postkey-prod-1
+mkdir -p "$HOME/.postkey"
+pnpm build:admin
+(umask 077; set -C; node dist/postkey-admin.mjs init --worker-id postkey-prod-1 > "$HOME/.postkey/init.json")
 ```
-Follow the script's output to store every generated secret via `wrangler secret put` (and set `WORKER_ID` in `worker/wrangler.toml`):
+
+The file contains the server keys, setup secret, and public fingerprint. Set `WORKER_ID` in `worker/wrangler.toml` to match `worker_id`. After confirming you’re deploying to the intended new server, upload the five required values as Cloudflare Worker secrets.
+
+```bash
+for key in WORKER_SIGNING_KEY_ED25519 WORKER_SIGNING_KEY_MLDSA65 WORKER_ED25519_PUBLIC_KEY WORKER_MLDSA65_PUBLIC_KEY BOOTSTRAP_SECRET; do
+  value=$(node -e 'process.stdout.write(require(process.argv[1]).secrets[process.argv[2]])' "$HOME/.postkey/init.json" "$key") || break
+  printf '%s' "$value" | npx wrangler secret put "$key" || break
+done
+unset value
+```
+
+#### Server settings and keys
 - `WORKER_ID` — Unique canonical worker identifier in `wrangler.toml` (e.g., `postkey-prod-1`)
-- `WORKER_ED25519_PRIVATE_KEY` — Worker Ed25519 32-byte seed (base64url)
-- `WORKER_MLDSA65_PRIVATE_KEY` — Worker ML-DSA-65 private key (base64url)
+- `WORKER_SIGNING_KEY_ED25519` — Worker Ed25519 32-byte seed (base64url)
+- `WORKER_SIGNING_KEY_MLDSA65` — Worker ML-DSA-65 seed (base64url)
 - `WORKER_ED25519_PUBLIC_KEY` — Worker Ed25519 public key (base64url)
 - `WORKER_MLDSA65_PUBLIC_KEY` — Worker ML-DSA-65 public key (base64url)
 - `BOOTSTRAP_SECRET` — High-entropy 32-byte bootstrap secret used to derive time-bound pairing QR MAC keys (raw secret is **never** placed in the QR code)
@@ -61,22 +74,21 @@ Verify `https://<your-worker-domain>/.well-known/oauth-protected-resource` retur
 
 ---
 
-## 3. Pairing Your Phone (Mutually Authenticated, Zero TOFU)
+## 3. Pair your phone
 
-1. Generate a short-lived pairing QR on your trusted workstation using your local `BOOTSTRAP_SECRET` and `worker_pub_fingerprint` from `init`:
-   ```bash
-   cd worker
-   pnpm run postkey-admin -- pair-qr \
-     --worker-url https://<your-worker-domain> \
-     --worker-id postkey-prod-1 \
-     --bootstrap-secret "$BOOTSTRAP_SECRET" \
-     --worker-pub-fingerprint "$WORKER_PUB_FINGERPRINT" \
-     --ttl 300
-   ```
-   - The QR encodes `{ v: "postkey/v1", worker_url, worker_id, pairing_nonce, expires_at, worker_pub_fingerprint, mac_key }`, where `mac_key = HKDF-SHA256(BOOTSTRAP_SECRET, salt=cbor_det({ expires_at, pairing_nonce, worker_id }), info="postkey/v1/pair-mac")`.
-2. Open the Postkey iOS or Android app, complete Pocket onboarding (and mandatory Recovery Kit restore verification for Standard Pocket), and scan the QR.
-3. Verify the **Pairing Commitment Code** displayed on both the CLI and your phone matches before tapping **Confirm Pairing**.
-4. During pairing, your phone proves possession of your Pocket key (and for Smart Pocket, the Worker verifies the counterfactual `CREATE2` address against `PostkeyAccountFactory`).
+Grok Bot opens the QR page itself. The public MCP address can be shared. The QR on the resulting page is private and expires after five minutes.
+
+1. Install the updated iOS app (build 4 or newer). Create or restore a wallet and verify its backup.
+2. In Grok Bot, add `https://<your-worker-domain>/mcp` and select **Authorize**. Keep the connection page open.
+3. In Postkey, tap **Scan QR code**. If the browser is on the same iPhone, take a screenshot of the code and tap **Choose a screenshot**. Keep it private. Compare the six digits, app, return address, and permissions with the browser. Only continue if you initiated the request and the details match.
+4. On the first connection, confirm wallet ownership with Face ID or Touch ID. The browser returns to Grok Bot after you approve. A payment always requires a separate review.
+5. To test the connection without moving funds, ask Grok Bot to show your wallet balances. For another app, scan the new code and review that app’s permissions.
+
+**Deploying iOS against your own Worker** — Set `POSTKEY_HOST` (hostname only) and `POSTKEY_WORKER_FINGERPRINT` (the public `worker_pub_fingerprint` from deployment) in your local signing configuration to prefill the MCP URL and pin the Worker identity. Never put deployment keys or the bootstrap secret into the build.
+
+**Existing users** — Existing device registrations and credentials keep their original coordinator. New browser scans can’t enroll phones into that coordinator. A new installation creates a separate workspace even when restoring the same wallet keys. Existing approvals and grants do not transfer. Revoke previous grants before replacing your phone. Legacy private administrator setup codes remain separate from browser authorization.
+
+**Operator note** — Anyone who knows this MCP URL can register their own wallet and consume Worker and provider resources. Set account limits and rate limits appropriate to your deployment before advertising it. The Worker can see connection metadata and public addresses.
 
 ---
 
@@ -119,23 +131,23 @@ Verify `https://<your-worker-domain>/.well-known/oauth-protected-resource` retur
 
 ---
 
-## 5. Connecting AI Agents (MCP) & CLI (`postkey`)
+## 5. Connect an app
 
 ### Option A: Interactive MCP Hosts (Claude Desktop, Grok Bot, MCP Apps Hosts)
-Point your MCP client to:
-```text
-https://<your-worker-domain>/mcp
-```
+1. In Postkey, open **Apps** and copy your server link, which looks like `https://your-server.example/mcp`.
+2. In [Grok Bot](https://docs.grok.com/grok-bot/computer-and-apps), ask the bot to add the public `/mcp` link as a remote MCP server, then tap **Authorize** on the connection card. If Postkey is already listed, authorize it again. You can also use **Connect apps → Add a custom connector → Remote HTTPS**. No API key is needed. For another app, use its remote MCP connector settings. Leave the browser open.
+3. Tap **Scan QR code** and scan the page in your browser. Review the app name, return address, verification code and permissions. Grok Bot uses [OAuth metadata registered as Cursor](https://cursor.com/oauth/mcp-client.json). Only the bot-specific callback is labeled Grok Bot alongside the registered name. Only approve if you initiated the request and recognize the return address, and the details match your browser. Return to the browser to finish. You can repeat this with other apps with a fresh QR for each connection.
+
 - Uses **Stateless Streamable HTTP** (`MCP 2026-07-28`) with **OAuth 2.1 + PKCE (`S256`)**.
-- When an agent opens `/authorize`, Postkey queues an **OAuth Agent Consent request** on your phone displaying the client name, redirect host, and exact scopes (`portfolio:read`, `inspect:read`, `quote:create`, `approval:request`, `approval:read`, `approval:cancel` — never signing or policy scopes).
+- When an app opens `/oauth/authorize`, the browser gets a one-time QR code. After you scan it, Postkey shows the client name, return address and exact permissions. Disconnecting a new app connection in **Apps** revokes its access and refresh credentials together. Older credentials issued before this change retain their original revocation behavior.
 - Hosts supporting **SEP-1865 MCP Apps** (e.g., Grok Bot) automatically render the sandboxed `ui://postkey/approval` status card (`connect-src 'none'`, zero deposit QR, zero Approve button).
 - Text-only hosts (e.g., **OpenClaw** default config) receive full plain-text fallbacks on every tool response.
 
 ### Option B: Headless Bots & `postkey` CLI
-1. On your phone, mint a scoped static Bearer token under **Settings -> Agent Tokens** (revocable instantly in `WalletCoordinatorDO`).
+1. On your phone, create a key in **Apps → Advanced · API keys** (revocable instantly in `WalletCoordinatorDO`).
 2. Authenticate the Rust CLI (stores the token in macOS Keychain / OS credential store — never passed in CLI flags):
    ```bash
-   postkey login --worker-url https://<your-worker-domain>
+   postkey login --url https://<your-worker-domain>
    postkey balance --chain base-sepolia
    postkey send 5 USDC 0xYourTestRecipient --chain base-sepolia --wait
    ```

@@ -1,178 +1,229 @@
 import SwiftUI
+import UIKit
+import UserNotifications
 
-/// Tab 4: Settings — Clean, jargon-free main Settings with dedicated pushed subpages
-/// (`NetworkSettingsView`, `SecurityDetailsView`, `PairingScannerView`, `AddressBookView`, `PanicFreezeView`)
-/// using native iOS Back navigation (ZERO nested `NavigationStack`s!).
 public struct SettingsView: View {
     public let container: AppContainer
     public var freezeVM: PanicFreezeViewModel?
+    @State private var historyVM: HistoryRecoveryViewModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
+    @State private var isRegistering = false
 
-    @State private var notificationStatus: String?
-
-    public init(container: AppContainer, freezeVM: PanicFreezeViewModel? = nil) {
+    public init(container: AppContainer, freezeVM: PanicFreezeViewModel? = nil, historyVM: HistoryRecoveryViewModel? = nil) {
         self.container = container
         self.freezeVM = freezeVM
+        _historyVM = State(initialValue: historyVM ?? HistoryRecoveryViewModel(container: container))
     }
 
     public var body: some View {
         NavigationStack {
-            AdaptivePageContainer(spacing: 18) {
-                if let status = notificationStatus {
-                    PostkeyBanner(.success, title: status)
-                }
-
-                // 1. Wallet Section
-                PostkeyCard(padding: 0) {
-                    VStack(spacing: 0) {
-                        if let pocket = container.policyStore.pocketConfig {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(pocket.pocketMode == .standardEOA ? "Standard Wallet" : "Smart Wallet")
-                                        .font(.headline)
-                                        .foregroundStyle(PostkeyTheme.textPrimary)
-                                    PostkeyAddressPill(pocket.pocketAddress)
-                                }
-                                Spacer()
-                                PostkeyStatusBadge(
-                                    pocket.isBackupVerified ? "Backed Up" : "Unverified",
-                                    color: pocket.isBackupVerified ? PostkeyTheme.emerald : PostkeyTheme.amber
-                                )
-                            }
-                            .padding(16)
-                            Divider().overlay(PostkeyTheme.border)
-                        }
-
-                        settingsNavRow(icon: "qrcode", color: PostkeyTheme.cyan, title: "Receive Address & QR") {
-                            ReceiveView(container: container)
-                        }
-                        Divider().overlay(PostkeyTheme.border)
-
-                        settingsNavRow(icon: "person.crop.rectangle.stack", color: PostkeyTheme.accent, title: "Trusted Contacts & Vault") {
-                            AddressBookView(container: container)
-                        }
-                        Divider().overlay(PostkeyTheme.border)
-
-                        settingsNavRow(
-                            icon: "snowflake",
-                            color: container.policyStore.isLocallyFrozen ? PostkeyTheme.coral : PostkeyTheme.cyan,
-                            title: container.policyStore.isLocallyFrozen ? "Wallet Frozen (Manage)" : "Freeze Wallet"
-                        ) {
-                            PanicFreezeView(viewModel: freezeVM ?? PanicFreezeViewModel(container: container))
-                        }
-                    }
-                }
-
-                // 2. Server & Alerts Section
-                PostkeyCard(padding: 0) {
-                    VStack(spacing: 0) {
-                        settingsNavRow(
-                            icon: "qrcode.viewfinder",
-                            color: PostkeyTheme.emerald,
-                            title: container.policyStore.pairedWorker == nil ? "Connect Your Server" : "Connected Server",
-                            detail: container.policyStore.pairedWorker?.workerURL.host ?? "Not paired"
-                        ) {
-                            PairingScannerView(viewModel: PairingViewModel(container: container))
-                        }
-
-                        Divider().overlay(PostkeyTheme.border)
-
-                        Button {
-                            Task {
-                                await container.pushManager.requestPermissionAndRegister()
-                                if let worker = container.policyStore.pairedWorker,
-                                   let handle = try? container.loadOrInitializeDeviceIdentity() {
-                                    await container.pushManager.uploadTokenIfNeeded(
-                                        workerClient: container.workerClient,
-                                        worker: worker,
-                                        deviceHandle: handle
-                                    )
-                                }
-                                notificationStatus = "Push alert preference updated."
-                            }
-                        } label: {
-                            HStack(spacing: 12) {
-                                Image(systemName: "bell.badge.fill")
-                                    .foregroundStyle(PostkeyTheme.amber)
-                                    .frame(width: 24)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Enable Instant Approval Alerts")
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(PostkeyTheme.textPrimary)
-                                    Text("Generic alerts only — no amounts or addresses ever sent in pushes.")
-                                        .font(.caption2)
-                                        .foregroundStyle(PostkeyTheme.textSecondary)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.caption)
-                                    .foregroundStyle(PostkeyTheme.textMuted)
-                            }
-                            .padding(16)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                // 3. Advanced & Technical Security Details
-                PostkeyCard(padding: 0) {
-                    VStack(spacing: 0) {
-                        settingsNavRow(icon: "network", color: PostkeyTheme.cyan, title: "Networks, RPCs & SwapGuard") {
-                            NetworkSettingsView(container: container)
-                        }
-                        Divider().overlay(PostkeyTheme.border)
-                        settingsNavRow(icon: "lock.shield.fill", color: PostkeyTheme.accent, title: "Security Details") {
-                            SecurityDetailsView(container: container)
-                        }
-                    }
-                }
+            AdaptiveColumns {
+                profile
+                walletSettings
+            } detail: {
+                connectionSettings
+                transferSettings
             }
             .navigationTitle("Settings")
-            .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .task(id: scenePhase) {
+                if scenePhase == .active {
+                    await container.pushManager.refreshAuthorizationStatus()
+                }
+            }
         }
     }
 
-    private func settingsNavRow<Destination: View>(
-        icon: String,
-        color: Color,
-        title: String,
-        detail: String? = nil,
-        @ViewBuilder destination: () -> Destination
-    ) -> some View {
-        NavigationLink(destination: destination) {
-            HStack(spacing: 12) {
-                Image(systemName: icon)
-                    .foregroundStyle(color)
-                    .frame(width: 24)
+    @ViewBuilder private var profile: some View {
+        if let pocket = container.policyStore.pocketConfig {
+            NavigationLink {
+                ReceiveView(container: container)
+            } label: {
+                HStack(spacing: 14) {
+                    PostkeyMark()
+                        .foregroundStyle(.white)
+                        .frame(width: 30, height: 30)
+                        .frame(width: 60, height: 60)
+                        .background(
+                            LinearGradient(colors: [PostkeyTheme.indigo, PostkeyTheme.ink],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing),
+                            in: RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        )
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(pocket.pocketMode == .standardEOA ? "My wallet" : "Smart wallet")
+                            .font(.title2.bold())
+                        PostkeyAddressPill(pocket.pocketAddress)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "qrcode").font(.title2)
+                        .foregroundStyle(PostkeyTheme.accent)
+                }
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .combine)
+                .accessibilityHint("Show your receive address and QR code.")
+            }
+            .buttonStyle(PostkeyPressStyle())
+            .padding(.bottom, 6)
+        }
+    }
+
+    private var walletSettings: some View {
+        section("Protection") {
+            NavigationLink {
+                WalletBackupView(viewModel: historyVM)
+            } label: {
+                let wallet = container.policyStore.pocketConfig
+                let ledger = wallet?.pocketMode == .smartAccountP256
+                let ready = wallet?.isBackupVerified == true
+                row("Wallet backup", icon: ledger ? "key.fill" : "lock.doc.fill",
+                    detail: ledger ? "Recovery with Ledger" : (ready ? "Verified · Save or restore" : "Check your backup"),
+                    color: ready ? PostkeyTheme.emerald : PostkeyTheme.amber)
+            }
+            Divider()
+            NavigationLink {
+                PanicFreezeView(viewModel: freezeVM ?? PanicFreezeViewModel(container: container))
+            } label: {
+                let frozen = container.policyStore.isLocallyFrozen
+                row(
+                    frozen ? "Wallet frozen" : "Freeze wallet",
+                    icon: "snowflake",
+                    detail: frozen ? "Manage the freeze" : "Pause payments, even offline",
+                    color: frozen ? PostkeyTheme.coral : PostkeyTheme.cyan
+                )
+            }
+            Divider()
+            NavigationLink {
+                SecurityDetailsView(container: container)
+            } label: {
+                row("Security details", icon: "lock.shield", detail: "Keys and device information")
+            }
+        }
+    }
+
+    private var connectionSettings: some View {
+        section("Apps & alerts") {
+            NavigationLink {
+                PairingScannerView(viewModel: PairingViewModel(container: container))
+            } label: {
+                row("Connect an app", icon: "qrcode.viewfinder", detail: "Scan the QR code in your browser")
+            }
+            Divider()
+            Button {
+                manageAlerts()
+            } label: {
+                row("Approval alerts", icon: "bell.badge", detail: alertDetail)
+            }
+            .disabled(isRegistering)
+        }
+    }
+
+    private var alertDetail: String {
+        let manager = container.pushManager
+        if isRegistering { return "Requesting permission…" }
+        switch manager.authorizationStatus {
+        case .denied: return "Off. Open iPhone Settings to enable."
+        case .notDetermined: return "Get a notification without amounts or addresses."
+        default:
+            if manager.lastRegistrationError != nil { return "Setup failed. Tap to retry." }
+            if container.policyStore.pairedWorker == nil { return "Allowed. Connect an app to get alerts." }
+            if !canManageNotificationsInSettings { return "Allowed. Tap to finish setup." }
+            return "On. Manage in iPhone Settings."
+        }
+    }
+
+    private var canManageNotificationsInSettings: Bool {
+        let manager = container.pushManager
+        if manager.authorizationStatus == .denied { return true }
+        guard manager.authorizationStatus != .notDetermined, manager.lastRegistrationError == nil else { return false }
+        if container.policyStore.pairedWorker == nil { return true }
+        guard let current = manager.currentApnsTokenHex else { return false }
+        return manager.lastUploadedTokenHex == current
+    }
+
+    private func manageAlerts() {
+        let manager = container.pushManager
+        if canManageNotificationsInSettings {
+            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                openURL(url)
+            }
+            return
+        }
+        isRegistering = true
+        Task {
+            defer { isRegistering = false }
+            await manager.requestPermissionAndRegister()
+            if manager.authorizationStatus != .denied,
+               let worker = container.policyStore.pairedWorker,
+               let handle = try? container.loadOrInitializeDeviceIdentity() {
+                await manager.uploadTokenIfNeeded(
+                    workerClient: container.workerClient, worker: worker, deviceHandle: handle
+                )
+            }
+        }
+    }
+
+    private var transferSettings: some View {
+        section("Transfers") {
+            NavigationLink {
+                AddressBookView(container: container)
+            } label: {
+                row("Contacts", icon: "person.2.fill", color: PostkeyTheme.cyan)
+            }
+            Divider()
+            NavigationLink {
+                NetworkSettingsView(container: container)
+            } label: {
+                row("Networks", icon: "network")
+            }
+        }
+    }
+
+    private func section<Content: View>(_ title: String, @ViewBuilder content: @escaping () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            PostkeyCard(padding: 0) {
+                VStack(alignment: .leading, spacing: 0) {
+                    content()
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func row(_ title: String, icon: String, detail: String? = nil, color: Color = PostkeyTheme.accent) -> some View {
+        HStack(spacing: 12) {
+            PostkeyIcon(icon, color: color)
+            VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Spacer()
+                    .font(.body.weight(.medium))
                 if let detail {
                     Text(detail)
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(PostkeyTheme.textSecondary)
-                        .lineLimit(1)
                 }
-                Image(systemName: "chevron.right")
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textMuted)
             }
-            .padding(16)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(PostkeyTheme.textMuted)
+                .accessibilityHidden(true)
         }
-        .buttonStyle(.plain)
+        .padding(16)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
     }
 }
-
-// MARK: - Pushed Subpage: Per-Chain RPCs & Pinned SwapGuard (NO Nested NavigationStack!)
 
 public struct NetworkSettingsView: View {
     public let container: AppContainer
 
     @State private var selectedChainId: UInt64 = SupportedChain.baseSepolia.chainId
-    @State private var primaryRpcInput: String = ""
-    @State private var secondaryRpcInput: String = ""
-    @State private var swapGuardInput: String = ""
+    @State private var primaryRpcInput = ""
+    @State private var secondaryRpcInput = ""
+    @State private var swapGuardInput = ""
     @State private var statusMessage: String?
     @State private var errorMessage: String?
 
@@ -181,71 +232,77 @@ public struct NetworkSettingsView: View {
     }
 
     public var body: some View {
-        AdaptivePageContainer(spacing: 16) {
-            if let status = statusMessage {
-                PostkeyBanner(.success, title: status)
-            }
-            if let err = errorMessage {
-                PostkeyBanner(.error, title: err)
-            }
-
+        AdaptiveColumns {
             PostkeyCard {
-                Text("Select Blockchain Network")
+                Label("Network", systemImage: "network")
                     .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-
                 Picker("Network", selection: $selectedChainId) {
                     ForEach(SupportedChain.allSupported) { chain in
                         Text("\(chain.displayName) (\(chain.chainId))").tag(chain.chainId)
                     }
                 }
                 .pickerStyle(.menu)
-                .tint(PostkeyTheme.cyan)
+                .tint(PostkeyTheme.accent)
                 .onChange(of: selectedChainId) { _, _ in
                     loadChainSettings()
                 }
+                Text("Choose the network you want to edit. Changes apply only to this network.")
+                    .font(.subheadline)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+                Divider()
+                Text("How Postkey checks transfers")
+                    .font(.headline)
+                Text("Postkey sends transactions through your primary provider and checks them with a second provider. Only use services you trust.")
+                    .font(.subheadline)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+            }
+        } detail: {
+            PostkeyCard {
+                Text(selectedChain.displayName)
+                    .font(.headline)
+                networkInput("Primary RPC", text: $primaryRpcInput)
+                networkInput("Independent RPC", text: $secondaryRpcInput)
+                networkInput("SwapGuard address (optional)", text: $swapGuardInput, isAddress: true)
 
-                PostkeyInputBox("Primary Broadcast RPC (https://…)") {
-                    TextField("https://…", text: $primaryRpcInput)
-                        .font(.system(.caption, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-
-                PostkeyInputBox("Independent Secondary Check RPC (https://…)") {
-                    TextField("https://…", text: $secondaryRpcInput)
-                        .font(.system(.caption, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-
-                PostkeyInputBox("Pinned SwapGuard Contract (0x…, optional)") {
-                    TextField("0x… (for self-hosted swaps)", text: $swapGuardInput)
-                        .font(.system(.caption, design: .monospaced))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-
-                Text("For self-hosted deployments, pin your deployed SwapGuard contract address per network so Postkey strictly enforces it on every swap.")
-                    .font(.caption2)
+                Text("If you run your own SwapGuard contract, enter its address to require it for swaps.")
+                    .font(.footnote)
                     .foregroundStyle(PostkeyTheme.textSecondary)
 
-                PostkeyPrimaryButton("Save Network Settings", icon: "checkmark.circle.fill") {
+                if let statusMessage {
+                    PostkeyBanner(.success, title: statusMessage)
+                }
+                if let errorMessage {
+                    PostkeyBanner(.error, title: errorMessage)
+                }
+                PostkeyPrimaryButton("Save changes", icon: "checkmark") {
                     saveCustomRpcsAndSwapGuard()
                 }
             }
         }
-        .navigationTitle("Networks & RPCs")
+        .navigationTitle("Networks")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
         .onAppear { loadChainSettings() }
     }
 
+    private func networkInput(_ title: String, text: Binding<String>, isAddress: Bool = false) -> some View {
+        PostkeyInputBox(title) {
+            TextField(isAddress ? "0x…" : "https://…", text: text, axis: .vertical)
+                .font(.system(.footnote, design: .monospaced))
+                .lineLimit(1...5)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .keyboardType(isAddress ? .asciiCapable : .URL)
+                .accessibilityLabel(title)
+                .onChange(of: text.wrappedValue) { _, _ in
+                    statusMessage = nil
+                    errorMessage = nil
+                }
+        }
+    }
+
     private func loadChainSettings() {
+        statusMessage = nil
+        errorMessage = nil
         let prefs = container.policyStore.state.rpcPreferences
         let chain = selectedChain
         primaryRpcInput = prefs.primaryRpc(for: chain).absoluteString
@@ -256,9 +313,9 @@ public struct NetworkSettingsView: View {
     private func saveCustomRpcsAndSwapGuard() {
         errorMessage = nil
         statusMessage = nil
-        guard let primary = URL(string: primaryRpcInput), primary.scheme?.lowercased() == "https",
-              let secondary = URL(string: secondaryRpcInput), secondary.scheme?.lowercased() == "https" else {
-            errorMessage = "RPC endpoints must be valid HTTPS URLs."
+        guard let primary = URL(string: primaryRpcInput), primary.scheme?.lowercased() == "https", primary.host != nil,
+              let secondary = URL(string: secondaryRpcInput), secondary.scheme?.lowercased() == "https", secondary.host != nil else {
+            errorMessage = "Enter a full HTTPS link for each RPC provider."
             return
         }
         var prefs = container.policyStore.state.rpcPreferences
@@ -271,97 +328,113 @@ public struct NetworkSettingsView: View {
                   let norm = AddressFormatting.normalizeLowercase(checksummed),
                   norm != "0x0000000000000000000000000000000000000000",
                   norm != AddressFormatting.normalizeLowercase(chain.entryPointV07) else {
-                errorMessage = "Invalid SwapGuard address — must be a valid non-zero EVM contract address (not EntryPoint)."
+                errorMessage = "Check the SwapGuard address. The zero address and EntryPoint address aren’t allowed."
                 return
             }
             prefs.swapGuardByChain[chain.chainId] = checksummed
-            swapGuardInput = checksummed
         }
         prefs.customPrimaryRpcByChain[chain.chainId] = primary
         prefs.customSecondaryRpcByChain[chain.chainId] = secondary
         container.policyStore.updateRpcPreferences(prefs)
-        statusMessage = "Saved \(chain.displayName) RPC & pinned SwapGuard settings."
+        statusMessage = "Saved changes to \(chain.displayName)."
     }
 }
-
-// MARK: - Pushed Subpage: Technical Cryptographic & Hardware Security Details (NO Nested NavigationStack!)
 
 public struct SecurityDetailsView: View {
     public let container: AppContainer
     @State private var statusMessage: String?
     @State private var errorMessage: String?
+    @State private var confirmRotation = false
+    @State private var isRotating = false
 
     public var body: some View {
-        AdaptivePageContainer(spacing: 16) {
-            if let status = statusMessage {
-                PostkeyBanner(.success, title: status)
-            }
-            if let err = errorMessage {
-                PostkeyBanner(.error, title: err)
-            }
-
+        AdaptiveColumns {
             PostkeyCard {
-                Text("Hardware Key Separation")
+                Label("Wallet protection", systemImage: "lock.shield")
                     .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-
                 if let pocket = container.policyStore.pocketConfig {
-                    detailRow("Pocket Mode", pocket.pocketMode.displayName)
-                    detailRow("Architecture", pocket.pocketMode.hardwareGuaranteeSummary)
+                    detailRow("Wallet type", pocket.pocketMode.displayName)
+                    detailRow("How keys are protected", pocket.pocketMode.hardwareGuaranteeSummary)
                 }
-                detailRow("Spending Key Gate", "Secure Enclave · biometryCurrentSet (per-operation Face ID)")
-                detailRow("Device Auth / KEM Gate", "AfterFirstUnlockThisDeviceOnly (never backed up)")
-                detailRow("Offline Backup KDF", "Argon2id (m=64 MiB, t=3, p=4, params bound in AAD)")
-                detailRow("Transport Encryption", "X-Wing (ML-KEM-768 + X25519) HPKE · Encrypt-then-Sign")
-                detailRow("Device Auth Signatures", "LAMPS Composite (Ed25519 + ML-DSA-65)")
+                detailRow("Payments", "Confirm each payment with \(container.biometricRecovery.biometryDisplayName). Changing your enrolled biometrics locks the spending key until recovery.")
+                detailRow("App requests", "This iPhone uses a separate key to receive and review requests. Wallet backups exclude device keys.")
+                DisclosureGroup("Encryption details") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        detailRow("Spending key", "Secure Enclave · biometryCurrentSet")
+                        detailRow("Device keys", "AfterFirstUnlockThisDeviceOnly")
+                        if container.policyStore.pocketConfig?.pocketMode == .standardEOA {
+                            detailRow("Backup encryption", "Argon2id (m=64 MiB, t=3, p=4, parameters bound in AAD)")
+                        }
+                        detailRow("Message encryption", "X-Wing (ML-KEM-768 + X25519) HPKE · Encrypt-then-Sign")
+                        detailRow("Device signatures", "LAMPS Composite (Ed25519 + ML-DSA-65)")
+                    }.padding(.top, 10)
+                }.font(.subheadline.weight(.medium))
             }
-
+        } detail: {
             PostkeyCard {
-                Text("Device Transport Identity")
+                Label("This iPhone", systemImage: "iphone")
                     .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-
-                if let handle = container.cachedDeviceHandle {
-                    detailRow("Device ID", handle.deviceId)
-                    detailRow("device-kem Version", "v\(handle.kemKeyVersion)")
-                }
                 if let worker = container.policyStore.pairedWorker {
-                    detailRow("Worker ID", worker.workerId)
-                    detailRow("Worker Fingerprint", worker.workerPubFingerprint)
+                    detailRow("Requests from", worker.workerURL.host ?? worker.workerId)
                 }
-                detailRow("APNs Environment", container.pushManager.isSandboxEnvironment ? "Sandbox (Debug)" : "Production (Release)")
-                detailRow("APNs Token", container.pushManager.currentApnsTokenHex.map { "\($0.prefix(12))…" } ?? "Not registered")
-                detailRow("Notification Service Extension", "Disabled (zero sensitive push payloads)")
+                DisclosureGroup("Device details") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if let handle = container.cachedDeviceHandle {
+                            detailRow("Device ID", handle.deviceId)
+                            detailRow("Device key version", "v\(handle.kemKeyVersion)")
+                        }
+                        if let worker = container.policyStore.pairedWorker {
+                            detailRow("Server ID", worker.workerId)
+                            detailRow("Server fingerprint", worker.workerPubFingerprint)
+                        }
+                        detailRow("APNs environment", container.pushManager.isSandboxEnvironment ? "Sandbox (Debug)" : "Production (Release)")
+                        detailRow("APNs token", container.pushManager.currentApnsTokenHex.map { "\($0.prefix(12))…" } ?? "Not registered")
+                    }.padding(.top, 10)
+                }.font(.subheadline.weight(.medium))
 
-                PostkeySecondaryButton("Rotate X-Wing device-kem Key", icon: "arrow.triangle.2.circlepath", foreground: PostkeyTheme.cyan) {
-                    Task { await rotateKem() }
+                if let statusMessage {
+                    PostkeyBanner(.success, title: statusMessage)
+                }
+                if let errorMessage {
+                    PostkeyBanner(.error, title: errorMessage)
+                }
+
+                PostkeySecondaryButton("Rotate device key", icon: "arrow.triangle.2.circlepath") {
+                    confirmRotation = true
+                }
+                .disabled(isRotating)
+                .alert("Rotate device key?", isPresented: $confirmRotation) {
+                    Button("Rotate key") { Task { await rotateKem() } }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This replaces the X-Wing encryption key for messages. Your spending key stays the same. Keep your iPhone online while the server updates.")
                 }
             }
         }
-        .navigationTitle("Security Details")
+        .navigationTitle("Security details")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     private func detailRow(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(label)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(PostkeyTheme.textSecondary)
+                .font(.subheadline.weight(.semibold))
             Text(value)
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundStyle(PostkeyTheme.textPrimary)
+                .font(.subheadline)
+                .foregroundStyle(PostkeyTheme.textSecondary)
                 .textSelection(.enabled)
         }
     }
 
     private func rotateKem() async {
+        guard !isRotating else { return }
+        isRotating = true
+        defer { isRotating = false }
         errorMessage = nil
         statusMessage = nil
         do {
             try await container.rotateDeviceKem()
-            statusMessage = "Rotated X-Wing device-kem keypair successfully (spending keys untouched)."
+            statusMessage = "Device key updated."
         } catch {
             errorMessage = error.localizedDescription
         }

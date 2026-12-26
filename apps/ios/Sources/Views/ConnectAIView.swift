@@ -1,448 +1,345 @@
 import SwiftUI
 import UIKit
 
-/// Tab 2: Connect AI — First-class MCP link & 1-tap AI Agent connection experience.
-///
-/// Security invariants preserved 100%:
-/// - Operates exclusively via `device-auth` — NEVER touches or unlocks biometric spending keys!
-/// - API keys & config snippets are copied strictly via `SensitivePasteboard.copy` (local-only, 2m expiry).
-/// - Pending OAuth `/authorize` consents sanitize untrusted names/hosts and hard-block any forbidden scopes.
 public struct ConnectAIView: View {
     @Bindable public var viewModel: OAuthConsentViewModel
     public let container: AppContainer
 
-    @State private var copiedMcpUrl: Bool = false
-    @State private var copiedApiKey: Bool = false
-    @State private var copiedSnippet: Bool = false
-    @State private var revealSecretKey: Bool = false
-    @State private var showCustomAgentSection: Bool = false
+    @State private var app = AppChoice.grok
+    @State private var copied = false
+    @State private var scanning = false
+    @State private var revoke: ScopedBearerTokenInfo?
+    @Environment(\.scenePhase) private var phase
+
+    private enum AppChoice: String, CaseIterable {
+        case grok = "Grok Bot"
+        case claude = "Claude"
+        case other = "Another app"
+
+        var instructions: String {
+            switch self {
+            case .grok: "Add the link to Grok Bot as an MCP server. Open Postkey in Grok Bot and tap Authorize."
+            case .claude: "In Claude, add a custom connector named Postkey. Paste the link and connect."
+            case .other: "Add the link as a remote MCP server in your app and connect."
+            }
+        }
+    }
 
     public var body: some View {
         NavigationStack {
-            AdaptivePageContainer(spacing: 18) {
-                if let err = viewModel.errorMessage {
-                    PostkeyBanner(.error, title: "Couldn't complete request", message: err)
+            AdaptiveColumns {
+                if let error = viewModel.errorMessage {
+                    PostkeyBanner(.error, title: "Couldn’t update apps", message: error)
                 }
-
-                // 1. Pending OAuth login approvals (always surfaced prominently!)
-                if !viewModel.pendingConsents.isEmpty {
-                    pendingOAuthConsentsSection
+                if let message = viewModel.connectionMessage {
+                    PostkeyBanner(.info, title: message)
                 }
-
-                if !viewModel.isServerPaired {
-                    unpairedServerCard
+                if viewModel.pendingConsents.isEmpty {
+                    if viewModel.activeConnectedAgents.isEmpty {
+                        connection
+                    } else {
+                        scanButton
+                        DisclosureGroup {
+                            connectionDetails
+                                .padding(.top, 12)
+                        } label: {
+                            Label("Add another app", systemImage: "plus.circle")
+                                .font(.headline).frame(minHeight: 44)
+                        }
+                    }
                 } else {
-                    // 2. MCP Server URL Card
-                    mcpLinkCard
-
-                    // 3. Newly Minted Key Setup Card ("Paste into Grok / Claude / CLI")
-                    if let secret = viewModel.newlyMintedSecretToken {
-                        pasteIntoAgentCard(
-                            agentLabel: viewModel.newlyMintedAgentLabel ?? "AI Agent",
-                            secretToken: secret
-                        )
-                    }
-
-                    // 4. 1-Tap "Add AI Agent" Presets
-                    addAgentPresetsCard
-
-                    // 5. Connected Agents List (Mute / Revoke)
-                    connectedAgentsSection
+                    ForEach(viewModel.pendingConsents) { consent($0) }
+                }
+            } detail: {
+                if !viewModel.activeConnectedAgents.isEmpty {
+                    Text("Connected apps").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    ForEach(viewModel.activeConnectedAgents) { access($0) }
+                } else if viewModel.pendingConsents.isEmpty {
+                    HStack(alignment: .top, spacing: 13) {
+                        PostkeyIcon("hand.raised.fill")
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("You approve every payment").font(.headline)
+                            Text("An app can only use the permissions you allow. You can disconnect it here at any time.")
+                                .foregroundStyle(PostkeyTheme.textSecondary).font(.subheadline)
+                        }
+                    }.padding(.vertical, 6)
+                }
+                if viewModel.isServerPaired {
+                    NavigationLink { KeySetup(viewModel: viewModel) } label: {
+                        HStack {
+                            Label("Advanced · API keys", systemImage: "key")
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.caption)
+                        }
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                        .font(.subheadline.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
             }
-            .navigationTitle("Connect AI")
-            .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .task {
-                await viewModel.refreshTokens()
-            }
-            .refreshable {
-                await viewModel.refreshTokens()
-                await container.refreshInboxNow()
-            }
-        }
-    }
-
-    // MARK: - Unpaired State
-
-    private var unpairedServerCard: some View {
-        PostkeyCard {
-            ZStack {
-                Circle()
-                    .fill(PostkeyTheme.accent.opacity(0.18))
-                    .frame(width: 52, height: 52)
-                Image(systemName: "qrcode.viewfinder")
-                    .font(.title2)
-                    .foregroundStyle(PostkeyTheme.cyan)
-            }
-            Text("Connect your Postkey server first")
-                .font(.title3.bold())
-                .foregroundStyle(PostkeyTheme.textPrimary)
-            Text("Once you pair this iPhone with your server, you'll get your personal MCP link and 1-tap API keys for Grok, Claude, OpenClaw, and the CLI.")
-                .font(.subheadline)
-                .foregroundStyle(PostkeyTheme.textSecondary)
-
-            NavigationLink {
+            .navigationTitle("Apps")
+            .navigationDestination(isPresented: $scanning) {
                 PairingScannerView(viewModel: PairingViewModel(container: container))
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "qrcode")
-                    Text("Scan Server Pairing QR")
-                        .fontWeight(.semibold)
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(PostkeyTheme.accent, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
-            .buttonStyle(.plain)
-        }
-    }
-
-    // MARK: - MCP Server Link Card
-
-    private var mcpLinkCard: some View {
-        let mcpURL = viewModel.mcpServerURLString ?? ""
-        return PostkeyCard(borderColor: PostkeyTheme.cyan.opacity(0.4)) {
-            HStack {
-                Label("MCP Server Link", systemImage: "link.circle.fill")
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Spacer()
-                PostkeyStatusBadge("Ready", color: PostkeyTheme.emerald)
+            .refreshable { await refresh() }
+            .task(id: phase) {
+                if phase == .active { await refresh() }
             }
-
-            Text("Give this link to Grok, Claude, Cursor, or any MCP-compatible AI app.")
-                .font(.caption)
-                .foregroundStyle(PostkeyTheme.textSecondary)
-
-            Text(mcpURL)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(PostkeyTheme.cyan)
-                .lineLimit(2)
-                .textSelection(.enabled)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            PostkeyPrimaryButton(
-                copiedMcpUrl ? "Copied MCP Link" : "Copy MCP Link",
-                icon: copiedMcpUrl ? "checkmark" : "doc.on.doc",
-                tint: copiedMcpUrl ? PostkeyTheme.emerald : PostkeyTheme.accent
-            ) {
-                UIPasteboard.general.string = mcpURL
-                copiedMcpUrl = true
-                Task {
-                    try? await Task.sleep(for: .seconds(2))
-                    copiedMcpUrl = false
-                }
+            .task(id: scanning) {
+                // The browser completes the exchange asynchronously after the phone finishes.
+                if scanning { return }
+                await refreshAfterApproval()
+            }
+            .task(id: viewModel.connectionMessage) {
+                guard viewModel.connectionMessage != nil else { return }
+                await refreshAfterApproval()
+                if !Task.isCancelled { viewModel.clearConnectionMessage() }
+            }
+            .confirmationDialog("Disconnect this app?", isPresented: Binding(
+                get: { revoke != nil }, set: { if !$0 { revoke = nil } }
+            ), titleVisibility: .visible, presenting: revoke) { token in
+                Button("Revoke access", role: .destructive) { Task { await viewModel.revokeToken(token) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { token in
+                Text("This revokes the selected access for \(safe(token.label)).")
             }
         }
     }
 
-    // MARK: - 1-Tap Add AI Agent Presets
+    private func refresh() async {
+        guard viewModel.isServerPaired else { return }
+        await container.refreshInboxNow()
+        await viewModel.refreshTokens()
+    }
 
-    private var addAgentPresetsCard: some View {
+    private func refreshAfterApproval() async {
+        guard viewModel.isServerPaired else { return }
+        let existing = Set(viewModel.activeConnectedAgents.map(\.id))
+        for _ in 0..<3 {
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            guard phase == .active else { return }
+            await viewModel.refreshTokens()
+            if viewModel.activeConnectedAgents.contains(where: { !existing.contains($0.id) }) { return }
+        }
+    }
+
+    private var scanButton: some View {
+        PostkeyPrimaryButton("Scan QR code", icon: "qrcode.viewfinder") { scanning = true }
+            .accessibilityHint("Scan the code from the app connection page.")
+    }
+
+    private var connection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            PostkeyHeading("Connect an app", subtitle: "If you see a QR code in your browser, scan it here.")
+            scanButton
+            connectionDetails
+        }
+    }
+
+    private var connectionDetails: some View {
         PostkeyCard {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Add an AI Agent")
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text("Agents can check balances and draft transactions, but can NEVER send funds without your Face ID.")
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
-                ForEach(AgentPreset.allCases) { preset in
-                    Button {
-                        Task { await viewModel.mintPresetAgentToken(preset) }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Image(systemName: preset.systemImage)
-                                    .font(.title3)
-                                    .foregroundStyle(PostkeyTheme.cyan)
-                                Spacer()
-                                Image(systemName: "plus.circle.fill")
-                                    .foregroundStyle(PostkeyTheme.accent)
-                            }
-                            Text(preset.rawValue)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(PostkeyTheme.textPrimary)
-                            Text(preset.subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(PostkeyTheme.textSecondary)
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(PostkeyTheme.border, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(viewModel.isBusy)
+            Menu {
+                Picker("App", selection: $app) {
+                    ForEach(AppChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
-            }
-
-            DisclosureGroup(isExpanded: $showCustomAgentSection) {
-                VStack(alignment: .leading, spacing: 12) {
-                    PostkeyInputBox("Custom Agent Name") {
-                        TextField("e.g., Trading Assistant", text: $viewModel.newTokenLabel)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                    }
-
-                    Text("Permissions (read & propose only)")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-
-                    ForEach(AllowedAgentScope.allCases) { scope in
-                        Toggle(isOn: Binding(
-                            get: { viewModel.selectedNewTokenScopes.contains(scope) },
-                            set: { on in
-                                if on {
-                                    viewModel.selectedNewTokenScopes.insert(scope)
-                                } else {
-                                    viewModel.selectedNewTokenScopes.remove(scope)
-                                }
-                            }
-                        )) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(scope.humanDescription)
-                                    .font(.caption)
-                                    .foregroundStyle(PostkeyTheme.textPrimary)
-                                Text(scope.rawValue)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundStyle(PostkeyTheme.textMuted)
-                            }
-                        }
-                        .tint(PostkeyTheme.accent)
-                    }
-
-                    PostkeySecondaryButton("Create Custom Agent Key", icon: "key.fill", foreground: PostkeyTheme.cyan) {
-                        Task { await viewModel.mintStaticBearerToken() }
-                    }
-                    .disabled(viewModel.isBusy)
-                }
-                .padding(.top, 10)
             } label: {
-                Text("Custom name & permissions")
-                    .font(.caption.weight(.medium))
+                HStack(spacing: 12) {
+                    PostkeyIcon("link")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("How to connect").font(.caption).foregroundStyle(PostkeyTheme.textSecondary)
+                        Text(app.rawValue).font(.headline).foregroundStyle(PostkeyTheme.textPrimary)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.up.chevron.down").font(.subheadline.weight(.semibold))
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.accessibilityHint("Choose an app for instructions.")
+            Divider()
+            if let link = viewModel.mcpServerURLString {
+                Text(app.instructions).font(.subheadline).lineSpacing(2)
+                Text(link).font(.footnote.monospaced()).textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-        }
-    }
-
-    // MARK: - Paste into Grok / Claude / CLI Card
-
-    private func pasteIntoAgentCard(agentLabel: String, secretToken: String) -> some View {
-        let masked = secretToken.count > 10
-            ? "\(secretToken.prefix(6))••••••••••••\(secretToken.suffix(4))"
-            : "••••••••••••"
-        let snippet = viewModel.readyToUseConfigSnippet(agentLabel: agentLabel, token: secretToken)
-
-        return PostkeyCard(
-            background: PostkeyTheme.emerald.opacity(0.08),
-            borderColor: PostkeyTheme.emerald.opacity(0.55)
-        ) {
-            HStack {
-                Label("Paste into \(agentLabel)", systemImage: "checkmark.seal.fill")
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.emerald)
-                Spacer()
-                Button("Done") {
-                    revealSecretKey = false
-                    viewModel.clearNewlyMintedToken()
+                PostkeySecondaryButton(copied ? "Link copied" : "Copy MCP link", icon: copied ? "checkmark" : "doc.on.doc") {
+                    UIPasteboard.general.string = link
+                    copied = true
                 }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-
-            Text(
-                agentLabel == AgentPreset.cli.rawValue
-                    ? "1) Copy the CLI command and run it in Terminal. 2) Copy the API key and paste it when `postkey login` prompts you. Copied keys clear automatically after 2 minutes."
-                    : "Save this API key now — for security it's shown only once. Copied keys stay on this iPhone and auto-clear from clipboard after 2 minutes."
-            )
-                .font(.caption)
-                .foregroundStyle(PostkeyTheme.textSecondary)
-
-            HStack {
-                Text(revealSecretKey ? secretToken : masked)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                    .lineLimit(2)
-                Spacer()
-                Button {
-                    revealSecretKey.toggle()
-                } label: {
-                    Image(systemName: revealSecretKey ? "eye.slash" : "eye")
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(12)
-            .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            HStack(spacing: 10) {
-                PostkeySecondaryButton(
-                    copiedApiKey ? "Key Copied (2m)" : "Copy API Key",
-                    icon: copiedApiKey ? "checkmark" : "key.fill",
-                    foreground: copiedApiKey ? PostkeyTheme.emerald : PostkeyTheme.cyan
-                ) {
-                    SensitivePasteboard.copy(secretToken, ttlSeconds: 120)
-                    copiedApiKey = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        copiedApiKey = false
-                    }
-                }
-
-                PostkeySecondaryButton(
-                    copiedSnippet ? "Config Copied" : (agentLabel == AgentPreset.cli.rawValue ? "Copy CLI Login" : "Copy MCP Config"),
-                    icon: copiedSnippet ? "checkmark" : "curlybraces",
-                    foreground: copiedSnippet ? PostkeyTheme.emerald : PostkeyTheme.textPrimary
-                ) {
-                    SensitivePasteboard.copy(snippet, ttlSeconds: 120)
-                    copiedSnippet = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        copiedSnippet = false
-                    }
-                }
-            }
-        }
-    }
-
-    // MARK: - Pending OAuth Consents
-
-    private var pendingOAuthConsentsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Approve AI Login")
-                .font(.headline)
-                .foregroundStyle(PostkeyTheme.textPrimary)
-
-            ForEach(viewModel.pendingConsents) { consent in
-                consentCard(consent)
-            }
-        }
-    }
-
-    private func consentCard(_ consent: PendingOAuthConsentDTO) -> some View {
-        let forbidden = AllowedAgentScope.forbiddenScopes(in: consent.scopes)
-        let safeClientName = AntiPoisoningAnalyzer.sanitizeUntrustedText(consent.clientName, maxLength: 80)
-        let safeRedirectHost = AntiPoisoningAnalyzer.sanitizeUntrustedText(consent.redirectHost, maxLength: 120)
-
-        return PostkeyCard(borderColor: forbidden.isEmpty ? PostkeyTheme.amber.opacity(0.6) : PostkeyTheme.coral) {
-            HStack {
-                Text(safeClientName)
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Spacer()
-                PostkeyStatusBadge("Login Request", color: PostkeyTheme.amber)
-            }
-
-            Text("Redirect host: \(safeRedirectHost)")
-                .font(.caption)
-                .foregroundStyle(PostkeyTheme.textSecondary)
-
-            if let code = consent.verificationCode {
-                HStack {
-                    Text("Code:")
-                        .font(.caption)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                    Text(AntiPoisoningAnalyzer.sanitizeUntrustedText(code, maxLength: 32))
-                        .font(.system(.subheadline, design: .monospaced).bold())
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                ForEach(consent.scopes, id: \.self) { scope in
-                    HStack(spacing: 6) {
-                        Image(systemName: AllowedAgentScope.isAllowed(scope) ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                            .foregroundStyle(AllowedAgentScope.isAllowed(scope) ? PostkeyTheme.emerald : PostkeyTheme.coral)
-                        Text(AllowedAgentScope(rawValue: scope)?.humanDescription ?? scope)
-                            .font(.caption)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                    }
-                }
-            }
-
-            if !forbidden.isEmpty {
-                PostkeyBanner(.error, title: "Unsafe permissions requested", message: "Approval is disabled because this app requested signing or admin access.")
-            }
-
-            HStack(spacing: 10) {
-                if forbidden.isEmpty {
-                    PostkeyPrimaryButton("Approve Access", tint: PostkeyTheme.emerald) {
-                        Task { await viewModel.decideConsent(consent, approve: true) }
-                    }
-                }
-                PostkeySecondaryButton("Deny", foreground: PostkeyTheme.coral) {
-                    Task { await viewModel.decideConsent(consent, approve: false) }
-                }
-            }
-            .disabled(viewModel.isBusy)
-        }
-    }
-
-    // MARK: - Connected Agents List
-
-    private var connectedAgentsSection: some View {
-        let activeAgents = viewModel.activeConnectedAgents
-        return VStack(alignment: .leading, spacing: 10) {
-            Text("Connected Agents (\(activeAgents.count))")
-                .font(.headline)
-                .foregroundStyle(PostkeyTheme.textPrimary)
-
-            if activeAgents.isEmpty {
-                PostkeyCard {
-                    Text("No active agents yet. Tap any preset above to generate an API key.")
-                        .font(.subheadline)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
+                .sensoryFeedback(.success, trigger: copied) { _, value in value }
+                .task(id: copied) {
+                    guard copied else { return }
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    copied = false
                 }
             } else {
-                ForEach(activeAgents) { token in
-                    let muteClientId = token.effectiveClientId
-                    let isMuted = container.policyStore.isAgentMuted(muteClientId)
-                    PostkeyCard {
-                        HStack {
-                            Text(token.label)
-                                .font(.headline)
-                                .foregroundStyle(PostkeyTheme.textPrimary)
-                            Spacer()
-                            if isMuted {
-                                PostkeyStatusBadge("Muted", color: PostkeyTheme.amber)
-                            } else {
-                                PostkeyStatusBadge("Active", color: PostkeyTheme.emerald)
-                            }
-                        }
+                Text("Use your Postkey link ending in /mcp to add a remote connector in \(app == .other ? "your app" : app.rawValue). Open the connection page.")
+                    .font(.subheadline).lineSpacing(2)
+            }
+            Text("Scan the QR code on that page. Check that the six digits match and review what the app can do.")
+                .font(.subheadline).lineSpacing(2)
+        }
+    }
 
-                        Text("Can view balances & propose transfers · Cannot sign")
-                            .font(.caption)
-                            .foregroundStyle(PostkeyTheme.textSecondary)
+    private func safe(_ value: String) -> String {
+        AntiPoisoningAnalyzer.sanitizeUntrustedText(value, maxLength: 255)
+    }
 
-                        HStack(spacing: 10) {
-                            PostkeySecondaryButton(
-                                isMuted ? "Unmute" : "Mute",
-                                icon: isMuted ? "bell" : "bell.slash"
-                            ) {
-                                Task { await viewModel.toggleAgentMute(clientId: muteClientId) }
-                            }
+    private func permissions(_ scopes: [String]) -> some View {
+        ForEach(scopes.indices, id: \.self) { index in
+            let scope = scopes[index]
+            let allowed = AllowedAgentScope(rawValue: scope)
+            Label(allowed?.humanDescription ?? safe(scope), systemImage: allowed == nil ? "xmark.octagon" : "checkmark")
+                .font(.subheadline).foregroundStyle(allowed == nil ? PostkeyTheme.coral : PostkeyTheme.textSecondary)
+        }
+    }
 
-                            PostkeySecondaryButton(
-                                "Revoke",
-                                icon: "trash",
-                                foreground: PostkeyTheme.coral
-                            ) {
-                                Task { await viewModel.revokeToken(token) }
-                            }
+    private func consent(_ request: PendingOAuthConsentDTO) -> some View {
+        let blocked = request.scopes.isEmpty || !AllowedAgentScope.forbiddenScopes(in: request.scopes).isEmpty
+        return PostkeyCard {
+            PostkeyStatusBadge("Access request", color: PostkeyTheme.amber)
+            if request.isGrokBot {
+                Text("Grok Bot").font(.title.bold())
+                Text("Registered as \(safe(request.clientName))").foregroundStyle(PostkeyTheme.textSecondary)
+            } else {
+                Text(safe(request.clientName)).font(.title.bold())
+            }
+            Text("Returns to \(safe(request.redirectHost))").font(.body.monospaced())
+            if let code = request.verificationCode {
+                Text(safe(code)).font(.title.monospaced().bold()).tracking(2)
+                    .frame(maxWidth: .infinity).padding(.vertical)
+                    .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 16))
+            }
+            Text("Only continue if you started this connection, recognize the address and see the same details in your browser.")
+                .font(.subheadline.weight(.medium))
+            Divider()
+            Text("Requested access").font(.headline)
+            permissions(request.scopes)
+            if blocked {
+                PostkeyBanner(.error, title: "Unsupported permissions", message: "This request can’t be approved.")
+            } else {
+                Text("You’ll review payments separately.").font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
+                TimelineView(.explicit([Date(timeIntervalSince1970: TimeInterval(request.expiresAt))])) { _ in
+                    if Int64(Date().timeIntervalSince1970) >= request.expiresAt {
+                        PostkeyBanner(.warning, title: "This request expired", message: "Start again from the app you want to connect.")
+                    } else {
+                        PostkeyPrimaryButton("Allow access", icon: "link") {
+                            Task { await viewModel.decideConsent(request, approve: true) }
                         }
                     }
                 }
             }
+            PostkeySecondaryButton("Deny", foreground: PostkeyTheme.coral) {
+                Task { await viewModel.decideConsent(request, approve: false) }
+            }
+        }.disabled(viewModel.isBusy)
+    }
+
+    private func access(_ token: ScopedBearerTokenInfo) -> some View {
+        let muted = container.policyStore.isAgentMuted(token.effectiveClientId)
+        return PostkeyCard {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 14) {
+                    Divider()
+                    Text("Allowed actions").font(.subheadline.bold())
+                    permissions(token.scopes)
+                    PostkeySecondaryButton(muted ? "Unmute requests" : "Mute requests", icon: muted ? "bell" : "bell.slash") {
+                        Task { await viewModel.toggleAgentMute(clientId: token.effectiveClientId) }
+                    }
+                    Button("Revoke access", role: .destructive) { revoke = token }
+                        .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+                }.padding(.top, 4)
+            } label: {
+                HStack(spacing: 12) {
+                    PostkeyIcon(token.tokenType == "static" ? "key" : "square.grid.2x2.fill")
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(safe(token.label)).font(.headline)
+                        if muted {
+                            PostkeyStatusBadge("Muted", color: PostkeyTheme.amber)
+                        } else {
+                            Text("Added \(Date(timeIntervalSince1970: TimeInterval(token.createdAt)), style: .date)")
+                                .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                        }
+                    }
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }
+        }
+    }
+}
+
+// Creating a bearer credential always requires an explicit action after reviewing scopes.
+private struct KeySetup: View {
+    @Bindable var viewModel: OAuthConsentViewModel
+    @State private var showKey = false
+    @State private var copied: String?
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        AdaptiveColumns {
+            if let error = viewModel.errorMessage {
+                PostkeyBanner(.error, title: "Couldn’t complete the request", message: error)
+            }
+            if viewModel.newlyMintedSecretToken == nil {
+                PostkeyHeading("Create an API key", subtitle: "Only use a key for a tool that requires one. Anyone with the key gets the permissions you select.")
+                PostkeyCard {
+                    Menu("Start with a preset") {
+                        ForEach(AgentPreset.allCases) { preset in
+                            Button(preset.rawValue) { viewModel.newTokenLabel = preset.rawValue }
+                        }
+                    }.frame(minHeight: 44)
+                    PostkeyInputBox("Name") {
+                        TextField("e.g. My assistant", text: $viewModel.newTokenLabel)
+                    }
+                }
+            } else {
+                PostkeyHeading("Save this key now", subtitle: "You can’t view it again after leaving. Copied keys and configurations stay on this phone for two minutes.")
+                Text("Only enter the key in your tool’s private settings or login prompt. Keep it out of chat.")
+            }
+        } detail: {
+            if let key = viewModel.newlyMintedSecretToken {
+                keyCard(key, label: viewModel.newlyMintedAgentLabel ?? "App")
+            } else {
+                PostkeyCard {
+                    Text("Permissions").font(.headline)
+                    ForEach(AllowedAgentScope.allCases) { scope in
+                        Toggle(scope.humanDescription, isOn: Binding(
+                            get: { viewModel.selectedNewTokenScopes.contains(scope) },
+                            set: { if $0 { viewModel.selectedNewTokenScopes.insert(scope) }
+                                   else { viewModel.selectedNewTokenScopes.remove(scope) } }
+                        )).font(.subheadline)
+                    }
+                    PostkeyPrimaryButton("Create key", icon: "key", isLoading: viewModel.isBusy) {
+                        Task { await viewModel.mintStaticBearerToken() }
+                    }
+                }.disabled(viewModel.isBusy)
+            }
+        }
+        .navigationTitle("API keys").navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(viewModel.isBusy)
+        .onChange(of: phase) { if phase != .active { showKey = false } }
+        .onDisappear { viewModel.clearNewlyMintedToken() }
+    }
+
+    private func keyCard(_ key: String, label: String) -> some View {
+        let cli = label == AgentPreset.cli.rawValue
+        return PostkeyCard {
+            Text(label).font(.headline)
+            if cli { Text("Run the login command in Terminal, then enter your key when prompted.").font(.subheadline) }
+            Text(showKey ? key : "••••••••••••••••").font(.body.monospaced()).privacySensitive()
+            Button(showKey ? "Hide key" : "Reveal key") { showKey.toggle() }.frame(minHeight: 44)
+            copyButton("Copy key", value: key)
+            copyButton(cli ? "Copy login command" : "Copy MCP configuration",
+                       value: viewModel.readyToUseConfigSnippet(agentLabel: label, token: key))
+            PostkeyPrimaryButton("Done") { dismiss() }
+        }.disabled(viewModel.isBusy)
+    }
+
+    private func copyButton(_ title: String, value: String) -> some View {
+        PostkeySecondaryButton(copied == title ? "Copied" : title, icon: "doc.on.doc") {
+            SensitivePasteboard.copy(value)
+            copied = title
+        }
+        .task(id: copied) {
+            guard copied == title else { return }
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            copied = nil
         }
     }
 }

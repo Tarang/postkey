@@ -1,17 +1,49 @@
 import { describe, expect, it } from "vitest";
 import { env as baseEnv, runInDurableObject } from "cloudflare:test";
 import { bytesToBase64Url, sha256, utf8ToBytes } from "../src/crypto/encoding.js";
+import { linkPage, pendingPage } from "../src/auth/authorization-page.js";
 import { handleOAuthAuthorize, isSafeCimdUrl } from "../src/auth/oauth.js";
 import { getCoordinatorStub } from "../src/do/coordinator.js";
-import { ALLOWED_AGENT_SCOPES, PostkeyError, type Env } from "../src/types.js";
+import { ALLOWED_AGENT_SCOPES, type Env } from "../src/types.js";
 import {
   createTestDevice,
   createTestWorkerEnv,
   mintStaticToken,
   pairTestDevice,
   signedDeviceFetch,
+  type TestDevice,
   workerFetch,
 } from "./helpers.js";
+
+interface PendingLink {
+  consent_id: string;
+  verification_code: string;
+  poll_secret: string;
+  pairing: { pairing_nonce: string; mac_key: string };
+  client_name: string;
+  scopes: string[];
+}
+
+async function readPendingLink(response: Response): Promise<PendingLink> {
+  expect(response.status).toBe(202);
+  const link = await response.json<PendingLink>();
+  expect(link.consent_id).toMatch(/^lnk_[0-9a-f]{32}$/);
+  expect(link.verification_code).toMatch(/^\d{6}$/);
+  expect(link.poll_secret).toMatch(/^pkp_/);
+  expect(link.pairing.pairing_nonce).toBe(link.consent_id);
+  expect(link.pairing.mac_key).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  expect(link).not.toHaveProperty("code");
+  expect(response.headers.get("set-cookie")).toContain(
+    `postkey_consent_poll_${link.consent_id}=${encodeURIComponent(link.poll_secret)}; HttpOnly; Secure; SameSite=Lax`
+  );
+  return link;
+}
+
+async function scanLink(env: Env, device: TestDevice, link: PendingLink): Promise<void> {
+  const { pairing_nonce, mac_key } = link.pairing;
+  const attached = await signedDeviceFetch(env, device, "POST", "/v1/device/links", { pairing_nonce, mac_key });
+  expect(attached.ok).toBe(true);
+}
 
 describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revocation & Freeze, WS Tickets", () => {
   it("publishes compliant RFC 9728 / RFC 8414 metadata with ONLY the 6 allowed scopes", async () => {
@@ -152,20 +184,15 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
     const codeVerifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk_postkey_verifier";
     const codeChallenge = bytesToBase64Url(sha256(utf8ToBytes(codeVerifier)));
 
-    // 1. /oauth/authorize MUST NOT issue a code directly! Returns 202 PENDING_PHONE_APPROVAL
+    // Even with a paired phone, starting a connection only creates a QR session.
     const authUrl = `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(client_id)}&redirect_uri=${encodeURIComponent("https://grok.example.com/oauth/callback")}&scope=${encodeURIComponent("portfolio:read approval:read")}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256&state=xyz123`;
     const authResp = await workerFetch(env, authUrl, {
       headers: { accept: "application/json" },
     });
-    expect(authResp.status).toBe(202);
-    expect(authResp.headers.get("set-cookie")).toContain("HttpOnly; Secure; SameSite=Lax");
-    const pending = (await authResp.json()) as {
-      status: string;
-      consent_id: string;
-      poll_secret: string;
-    };
-    expect(pending.status).toBe("PENDING_PHONE_APPROVAL");
-    expect(pending.poll_secret).toMatch(/^pkp_/);
+    const pending = await readPendingLink(authResp);
+    const beforeScan = await signedDeviceFetch(env, device, "GET", "/v1/device/oauth/consents");
+    expect(beforeScan.status).toBe(200);
+    expect(await beforeScan.json()).toMatchObject({ consents: [] });
 
     // Unauthenticated poll WITHOUT poll_secret / session cookie MUST FAIL 401 (prevents hijack!)
     const unauthPoll = await workerFetch(
@@ -175,7 +202,7 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
     );
     expect(unauthPoll.status).toBe(401);
 
-    // Polling with valid poll_secret before phone approval stays 202 PENDING
+    // A successful browser poll cannot attach the link to a phone.
     const pollBefore = await workerFetch(
       env,
       `/oauth/authorize/poll?consent_id=${encodeURIComponent(pending.consent_id)}`,
@@ -188,11 +215,13 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
     );
     expect(pollBefore.status).toBe(202);
 
-    // 2. Paired phone sees pending consent & approves it
+    // 2. Scanning from the signed-in phone adds this request to that wallet.
+    await scanLink(env, device, pending);
     const listConsents = await signedDeviceFetch(env, device, "GET", "/v1/device/oauth/consents");
     expect(listConsents.status).toBe(200);
-    const consentsBody = (await listConsents.json()) as { consents: Array<{ consent_id: string }> };
-    expect(consentsBody.consents.some((c) => c.consent_id === pending.consent_id)).toBe(true);
+    expect(await listConsents.json()).toMatchObject({
+      consents: [{ consent_id: pending.consent_id, verification_code: pending.verification_code }],
+    });
 
     const approveResp = await signedDeviceFetch(
       env,
@@ -505,14 +534,16 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
       `/oauth/authorize?response_type=code&client_id=${encodeURIComponent(client_id)}&redirect_uri=${encodeURIComponent("https://expiry.example.com/cb")}&scope=portfolio:read&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256`,
       { headers: { accept: "application/json" } }
     );
-    const pending = (await authResp.json()) as { consent_id: string };
-    await signedDeviceFetch(
+    const pending = await readPendingLink(authResp);
+    await scanLink(env, device, pending);
+    const decision = await signedDeviceFetch(
       env,
       device,
       "POST",
       `/v1/device/oauth/consents/${pending.consent_id}/decision`,
       { decision: "approve" }
     );
+    expect(decision.status).toBe(200);
 
     const stub = getCoordinatorStub(env);
     await runInDurableObject(stub, async (_instance, state) => {
@@ -543,6 +574,21 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
     });
   });
 
+  it("keeps the registered Cursor identity and return address visible throughout setup and review", () => {
+    const app = { clientName: "Cursor", redirectHost: "callback.example.com" };
+    const setup = linkPage(app, "consent-test", "012345", ["portfolio:read"], "{}", 1_800_000_000);
+    const review = pendingPage(app, "consent-test", "012345", ["portfolio:read"]);
+    for (const page of [setup, review]) {
+      expect(page).toContain("<bdi>Cursor</bdi>");
+      expect(page).toContain('Returns to <bdi dir="ltr">callback.example.com</bdi>');
+      expect(page).not.toContain("Grok Bot");
+      expect(page).toContain("recognize the return address");
+    }
+    const other = linkPage({ ...app, clientName: "Cursor & co." }, "consent-test", "012345", [], "{}", 1_800_000_000);
+    expect(other).toContain("<bdi>Cursor &amp; co.</bdi>");
+    expect(other).not.toContain("Grok Bot");
+  });
+
   it("uses redirect: 'manual' on CIMD fetch, fails closed on 3xx redirects, and handles unpaired/paired CIMD /oauth/authorize cleanly", async () => {
     const { env, bootstrap } = createTestWorkerEnv(baseEnv as Env);
     const cimdUrl = "https://grok-bot.example.com/.well-known/oauth-client.json";
@@ -566,7 +612,7 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
     );
     expect(capturedRedirect).toBe("manual");
 
-    // 2. Valid CIMD document when UNPAIRED returns clean 412 HTML & JSON (zero 500 INTERNAL_ERROR!)
+    // 2. A valid client gets a private QR even when the server has no phones yet.
     const validCimdFetch: typeof fetch = async (_input, init) => {
       capturedRedirect = init?.redirect;
       return new Response(
@@ -591,53 +637,71 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
     );
     const unpairedHtmlResp = await handleOAuthAuthorize(unpairedHtmlReq, env, validCimdFetch);
     expect(capturedRedirect).toBe("manual");
-    expect(unpairedHtmlResp.status).toBe(412);
+    expect(unpairedHtmlResp.status).toBe(200);
     const unpairedHtml = await unpairedHtmlResp.text();
-    expect(unpairedHtml).toContain("Pair Your Postkey App First");
+    expect(unpairedHtml).toContain('class="qr"');
+    expect(unpairedHtml).toMatch(/<code>\d{6}<\/code>/);
     expect(unpairedHtml).toContain("Grok Bot");
+    expect(unpairedHtml).toContain("grok-bot.example.com");
+    expect(unpairedHtml).not.toMatch(/pnpm|<script|pkp_/);
+    const cookie = unpairedHtmlResp.headers.get("set-cookie")!;
+    expect(cookie).toContain("HttpOnly; Secure; SameSite=Lax");
+    const linkId = cookie.match(/^postkey_consent_poll_(lnk_[a-f0-9]{32})=pkp_/)?.[1];
+    expect(linkId).toBeTruthy();
+    const pollPath = `/oauth/authorize/poll?consent_id=${linkId}`;
+    expect(unpairedHtml).toContain(`http-equiv="refresh" content="3;url=${pollPath}"`);
 
-    const unpairedJsonReq = new Request(
-      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256`,
-      { headers: { accept: "application/json" } }
+    // Unclaimed sessions render a stable QR on every poll, with the option to pause.
+    const browserHeaders = { accept: "text/html", cookie: cookie.split(";")[0]! };
+    const next = await workerFetch(env, pollPath, { headers: browserHeaders });
+    expect(next.status).toBe(200);
+    expect(await next.text()).toBe(unpairedHtml);
+    const paused = await workerFetch(env, `${pollPath}&paused=1`, { headers: browserHeaders });
+    const manual = await paused.text();
+    expect(manual).toContain('class="qr"');
+    expect(manual).not.toContain('http-equiv="refresh"');
+    expect(manual).toContain(`href="${pollPath}">Resume`);
+
+    // POST state stays server-side. It must never become markup or executable text.
+    const form = new URL(unpairedHtmlReq.url).searchParams;
+    const state = 'a&b"><script>';
+    form.set("state", state);
+    form.set("ignored", "unexpected_field");
+    const post = (accept: string) => new Request("https://postkey.test/oauth/authorize", {
+      method: "POST",
+      headers: { accept, "content-type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    });
+    const posted = await handleOAuthAuthorize(post("text/html"), env, validCimdFetch);
+    expect(posted.status).toBe(200);
+    const postPage = await posted.text();
+    expect(postPage).toContain('class="qr"');
+    expect(postPage).not.toMatch(/<script|<form|unexpected_field|name="state"/);
+    expect(postPage).not.toContain(codeChallenge);
+
+    // 3. A JSON client can also start a session before the first phone is paired.
+    const pairedBody = await readPendingLink(
+      await handleOAuthAuthorize(post("application/json"), env, validCimdFetch)
     );
-    try {
-      await handleOAuthAuthorize(unpairedJsonReq, env, validCimdFetch);
-      expect.unreachable("Expected 412 NO_PAIRED_DEVICE");
-    } catch (err) {
-      expect(err).toBeInstanceOf(PostkeyError);
-      expect((err as PostkeyError).status).toBe(412);
-      expect((err as PostkeyError).code).toBe("NO_PAIRED_DEVICE");
-    }
-
-    // 3. Once paired, CIMD /oauth/authorize (even with omitted scope!) returns 202 PENDING_PHONE_APPROVAL
-    const device = createTestDevice("eoa");
-    await pairTestDevice(env, bootstrap, device);
-
-    const pairedReq = new Request(
-      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256&state=grok_state`,
-      { headers: { accept: "application/json" } }
-    );
-    const pairedResp = await handleOAuthAuthorize(pairedReq, env, validCimdFetch);
-    expect(pairedResp.status).toBe(202);
-    const pairedBody = (await pairedResp.json()) as {
-      status: string;
-      consent_id: string;
-      poll_secret: string;
-      client_name: string;
-      scopes: string[];
-    };
-    expect(pairedBody.status).toBe("PENDING_PHONE_APPROVAL");
     expect(pairedBody.client_name).toBe("Grok Bot");
     expect(pairedBody.scopes).toEqual([...ALLOWED_AGENT_SCOPES]);
+    const pairedPath = `/oauth/authorize/poll?consent_id=${pairedBody.consent_id}`;
+    const pairedCookie = `postkey_consent_poll_${pairedBody.consent_id}=${encodeURIComponent(pairedBody.poll_secret)}`;
+    const wrongTab = await workerFetch(env, pairedPath, { headers: browserHeaders });
+    expect(wrongTab.status).toBe(401);
+
+    const device = createTestDevice("eoa");
+    await pairTestDevice(env, bootstrap, device);
+    await scanLink(env, device, pairedBody);
 
     // Browser HTML poll while PENDING returns auto-refreshing HTML (never raw JSON trap!)
     const browserPollResp = await workerFetch(
       env,
-      `/oauth/authorize/poll?consent_id=${encodeURIComponent(pairedBody.consent_id)}`,
+      pairedPath,
       {
         headers: {
           accept: "text/html,application/xhtml+xml",
-          cookie: `postkey_consent_poll=${encodeURIComponent(pairedBody.poll_secret)}`,
+          cookie: `${browserHeaders.cookie}; ${pairedCookie}`,
         },
       }
     );
@@ -645,33 +709,40 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
     expect(browserPollResp.headers.get("content-type")).toContain("text/html");
     const browserPollHtml = await browserPollResp.text();
     expect(browserPollHtml).toContain('http-equiv="refresh"');
-    expect(browserPollHtml).toContain("Approve Agent Access on Your Phone");
+    expect(browserPollHtml).toContain("Review on your phone");
+    expect(browserPollHtml).toContain("Postkey → Apps");
+    expect(browserPollHtml).toContain("View wallet balances");
+    expect(browserPollHtml).not.toContain(pairedBody.poll_secret);
+    expect(browserPollHtml).not.toContain("<script");
     expect(browserPollHtml).toContain("Grok Bot");
     expect(browserPollHtml).toContain("grok-bot.example.com");
-    expect(browserPollHtml).toMatch(/\d{2}-[A-Z]+-[A-Z]+/);
+    expect(browserPollHtml).toContain(`<code>${pairedBody.verification_code}</code>`);
+    expect(browserPollHtml).not.toContain('class="qr"');
+    expect(browserPollHtml).not.toContain(pairedBody.pairing.mac_key);
 
     // Approve on phone -> browser poll redirects 302 with code -> exchange via Authorization: Basic client_id works!
-    await signedDeviceFetch(
+    const approved = await signedDeviceFetch(
       env,
       device,
       "POST",
       `/v1/device/oauth/consents/${pairedBody.consent_id}/decision`,
       { decision: "approve" }
     );
+    expect(approved.status).toBe(200);
     const redirectPoll = await workerFetch(
       env,
-      `/oauth/authorize/poll?consent_id=${encodeURIComponent(pairedBody.consent_id)}`,
+      pairedPath,
       {
         headers: {
           accept: "text/html",
-          cookie: `postkey_consent_poll=${encodeURIComponent(pairedBody.poll_secret)}`,
+          cookie: pairedCookie,
         },
       }
     );
     expect(redirectPoll.status).toBe(302);
     const loc = new URL(redirectPoll.headers.get("location")!);
     expect(loc.origin + loc.pathname).toBe(redirectUri);
-    expect(loc.searchParams.get("state")).toBe("grok_state");
+    expect(loc.searchParams.get("state")).toBe(state);
     const issuedCode = loc.searchParams.get("code")!;
     expect(issuedCode).toMatch(/^pkc_/);
 
@@ -698,17 +769,24 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
     // Refreshing browser poll AFTER consent is CONSUMED renders clean 200 HTML (never raw 409 JSON!)
     const postConsumeBrowserPoll = await workerFetch(
       env,
-      `/oauth/authorize/poll?consent_id=${encodeURIComponent(pairedBody.consent_id)}`,
+      pairedPath,
       {
         headers: {
           accept: "text/html",
-          cookie: `postkey_consent_poll=${encodeURIComponent(pairedBody.poll_secret)}`,
+          cookie: pairedCookie,
         },
       }
     );
     expect(postConsumeBrowserPoll.status).toBe(200);
     expect(postConsumeBrowserPoll.headers.get("content-type")).toContain("text/html");
-    expect(await postConsumeBrowserPoll.text()).toContain("Authorization Already Completed");
+    expect(await postConsumeBrowserPoll.text()).toContain("Request complete");
+    const missingCookie = await workerFetch(
+      env, pairedPath,
+      { headers: { accept: "text/html" } }
+    );
+    expect(missingCookie.status).toBe(401);
+    expect(missingCookie.headers.get("www-authenticate")).toContain("Bearer");
+    expect(await missingCookie.text()).toContain("This request has ended");
 
     // 4. RFC 6749 §5.2 OAuth error JSON format on /oauth/token (string `error` + `error_description`, HTTP 400!)
     const badRefreshResp = await workerFetch(env, "/oauth/token", {
@@ -763,8 +841,8 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
 
     const badCookiePoll = await workerFetch(
       env,
-      `/oauth/authorize/poll?consent_id=${encodeURIComponent(pairedBody.consent_id)}`,
-      { headers: { cookie: "postkey_consent_poll=%E0%A4%A" } }
+      pairedPath,
+      { headers: { cookie: `postkey_consent_poll_${pairedBody.consent_id}=%E0%A4%A` } }
     );
     expect(badCookiePoll.status).toBe(401);
 
