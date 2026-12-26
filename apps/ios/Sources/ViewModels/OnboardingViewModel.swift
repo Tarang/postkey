@@ -8,6 +8,40 @@ public enum OnboardingStep: Equatable, Sendable {
     case saveAndVerifyBackup
 }
 
+/// Local input checks for setup. Only the core can authenticate a backup.
+enum BackupInput {
+    static let recoveryWordsHint = "This looks like a wallet recovery phrase. Postkey creates a separate wallet. Choose a new password instead."
+
+    static func looksLikeRecoveryWords(_ value: String) -> Bool {
+        let words = value.split(maxSplits: 24) { $0.isWhitespace || $0 == "," || $0 == "、" }
+        return [12, 15, 18, 21, 24].contains(words.count)
+            && words.allSatisfy { $0.allSatisfy(\.isLetter) }
+    }
+
+    /// Only for new passwords. An older backup must open with its original password.
+    static func newPasswordIssue(_ value: String) -> String? {
+        if looksLikeRecoveryWords(value) { return recoveryWordsHint }
+        guard value.count >= 12, value.contains(where: { !$0.isWhitespace }) else {
+            return "Choose a backup password with at least 12 characters."
+        }
+        return nil
+    }
+
+    static func kitIssue(_ text: String) -> String? {
+        guard text.utf8.count <= SafeBackupFileReader.maxBackupBytes else {
+            return "This backup is too large. Choose the file you saved in Postkey."
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              json["format"] as? String == "postkey-recovery/v1",
+              json["kdf"] as? String == "argon2id",
+              let ciphertext = (json["ciphertext_b64u"] ?? json["ciphertext"]) as? String,
+              !ciphertext.isEmpty else {
+            return "Choose a Postkey backup file or its encrypted text. Postkey can’t import recovery words from another wallet."
+        }
+        return nil
+    }
+}
+
 @MainActor
 @Observable
 public final class OnboardingViewModel {
@@ -51,20 +85,6 @@ public final class OnboardingViewModel {
         container.policyStore.pocketConfig?.pocketAddress
     }
 
-    public var passwordStrengthLabel: String {
-        let len = recoveryPassphrase.count
-        if len == 0 { return "At least 12 characters" }
-        if len < 12 { return "\(12 - len) more character\(12 - len == 1 ? "" : "s") needed" }
-        let hasUpper = recoveryPassphrase.contains { $0.isUppercase }
-        let hasDigitOrSymbol = recoveryPassphrase.contains { $0.isNumber || !$0.isLetter }
-        if len >= 16 && hasUpper && hasDigitOrSymbol { return "Strong password" }
-        return "Good password"
-    }
-
-    public var passwordStrengthProgress: Double {
-        min(Double(recoveryPassphrase.count) / 16.0, 1.0)
-    }
-
     public func proceedFromWelcome() {
         errorMessage = nil
         statusMessage = nil
@@ -101,12 +121,17 @@ public final class OnboardingViewModel {
 
     /// Runs 64 MiB Argon2id keygen + Recovery Kit sealing off `@MainActor` so the UI stays responsive.
     public func createStandardPocket() async {
+        guard !isBusy else { return }
         errorMessage = nil
         statusMessage = nil
         let passphrase = recoveryPassphrase
         let confirm = confirmPassphrase
-        guard passphrase.count >= 12 else {
-            errorMessage = "Please choose a backup password of at least 12 characters."
+        if let issue = BackupInput.newPasswordIssue(passphrase) {
+            if BackupInput.looksLikeRecoveryWords(passphrase) {
+                recoveryPassphrase = ""
+                confirmPassphrase = ""
+            }
+            errorMessage = issue
             return
         }
         guard passphrase == confirm else {
@@ -142,9 +167,10 @@ public final class OnboardingViewModel {
 
     /// Re-exports an encrypted backup kit off `@MainActor` if the app was force-quit during Step 3.
     public func regenerateUnverifiedBackupWithFaceID(passphrase: String) async {
+        guard !isBusy else { return }
         errorMessage = nil
-        guard passphrase.count >= 12 else {
-            errorMessage = "Enter a backup password of at least 12 characters."
+        if let issue = BackupInput.newPasswordIssue(passphrase) {
+            errorMessage = issue
             return
         }
         isBusy = true
@@ -164,14 +190,19 @@ public final class OnboardingViewModel {
     /// Mandatory backup save + decryption verification gate BEFORE Receive/Deposit QR is ever unlocked!
     /// Requires `hasSavedBackupFile` (or an explicitly imported saved file) so the user cannot skip saving `.postkey`.
     public func verifyBackupBeforeFunding(overrideKitJson: String? = nil) async {
+        guard !isBusy else { return }
         errorMessage = nil
         guard hasSavedBackupFile || overrideKitJson != nil else {
-            errorMessage = "Please save your backup file first (Step 1) before confirming your password."
+            errorMessage = "Save your backup before confirming your password."
             return
         }
         guard let config = container.policyStore.pocketConfig,
               let kitJson = overrideKitJson ?? generatedRecoveryKitJson else {
             errorMessage = "Save or re-export your backup file first, then confirm your password."
+            return
+        }
+        if let issue = BackupInput.kitIssue(kitJson) {
+            errorMessage = issue
             return
         }
         let enteredPassphrase = verificationReentryPassphrase
@@ -276,8 +307,16 @@ public final class OnboardingViewModel {
 
     public func loadBackupFileForRestore(url: URL) {
         errorMessage = nil
+        restoreKitJson = ""
+        restorePassphrase = ""
+        restoreFileName = nil
         do {
-            restoreKitJson = try SafeBackupFileReader.readUtf8File(url: url)
+            let text = try SafeBackupFileReader.readUtf8File(url: url)
+            if let issue = BackupInput.kitIssue(text) {
+                errorMessage = issue
+                return
+            }
+            restoreKitJson = text
             restoreFileName = url.lastPathComponent
         } catch {
             errorMessage = error.localizedDescription
@@ -286,12 +325,16 @@ public final class OnboardingViewModel {
 
     /// Runs 64 MiB Argon2id offline restore off `@MainActor` so the UI never freezes.
     public func restoreOfflineFromKit() async {
+        guard !isBusy else { return }
         errorMessage = nil
         statusMessage = nil
         let kit = restoreKitJson
         let passphrase = restorePassphrase
-        guard !kit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            errorMessage = "Choose your Postkey backup file (or paste backup text under Advanced) first."
+        if let issue = BackupInput.kitIssue(kit) {
+            errorMessage = issue
+            restoreKitJson = ""
+            restorePassphrase = ""
+            restoreFileName = nil
             return
         }
         guard !passphrase.isEmpty else {

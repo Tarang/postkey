@@ -23,7 +23,7 @@ public struct ReceiveView: View {
                 }
             }
         }
-        .navigationTitle("Receive")
+        .navigationTitle("Wallet address")
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.success, trigger: copiedAddress) { _, copied in copied }
         .task(id: copiedAddress) {
@@ -35,7 +35,7 @@ public struct ReceiveView: View {
 
     private func depositPass(_ address: String) -> some View {
         VStack(spacing: 18) {
-            Label("Receive funds", systemImage: "arrow.down.left.circle.fill")
+            Label("Receive", systemImage: "arrow.down.left")
                 .font(.title2.bold())
                 .accessibilityAddTraits(.isHeader)
             if let qrImage = generateQRCode(from: address) {
@@ -46,7 +46,7 @@ public struct ReceiveView: View {
                     .frame(maxWidth: 262)
                     .padding(5)
                     .background(.white, in: RoundedRectangle(cornerRadius: 20))
-                    .accessibilityLabel("Deposit QR code for your wallet address")
+                    .accessibilityLabel("QR code for your public wallet address")
             } else {
                 Text("QR code unavailable. Copy your address instead.")
             }
@@ -55,17 +55,10 @@ public struct ReceiveView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .multilineTextAlignment(.center)
-        .foregroundStyle(.white)
+        .foregroundStyle(PostkeyTheme.textPrimary)
         .padding(22)
         .frame(maxWidth: .infinity)
-        .background {
-            ZStack {
-                LinearGradient(colors: [PostkeyTheme.indigo, PostkeyTheme.ink],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                PostkeyWave().opacity(0.62).accessibilityHidden(true)
-            }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .background(PostkeyTheme.surface, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 
     @ViewBuilder private func addressDetails(_ pocket: PocketConfiguration) -> some View {
@@ -80,10 +73,10 @@ public struct ReceiveView: View {
         }
 
         VStack(alignment: .leading, spacing: 7) {
-            Label("Before you send", systemImage: "checklist").font(.headline)
-            Text("Select Base, Arbitrum or Ethereum in the sending wallet. Compare the full address with this screen and ignore deposit codes sent in chat.")
+            Label("Check the network", systemImage: "network").font(.headline)
+            Text("Confirm the full address and network before sending. Postkey can show Polygon balances but can’t send from Polygon.")
                 .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(3)
-            Text("To connect an app, scan the code in your browser with Postkey.")
+            Text("You don’t need a deposit to connect an app or check a balance.")
                 .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
         }
         .padding(.horizontal, 6)

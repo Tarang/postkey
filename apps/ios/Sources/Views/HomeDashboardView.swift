@@ -9,6 +9,7 @@ public struct HomeDashboardView: View {
     @Binding public var selectedTab: PostkeyTab
     @State private var scanning = false
     @State private var refreshing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var phase
 
     private var hasRequests: Bool {
@@ -19,14 +20,17 @@ public struct HomeDashboardView: View {
         NavigationStack {
             AdaptiveColumns {
                 header
-                notices
                 if let pocket = container.policyStore.pocketConfig {
-                    WalletPass(pocket: pocket, container: container)
+                    identity(pocket)
+                    shortcuts
                 }
-                PostkeyPrimaryButton("Scan QR code", icon: "qrcode.viewfinder") { scanning = true }
-                    .accessibilityHint("Scan the code in the browser to connect an app.")
-            } detail: {
+                notices
                 if hasRequests || oauthVM.isServerPaired { inbox }
+            } detail: {
+                if let pocket = container.policyStore.pocketConfig {
+                    WalletAssetsView(pocket: pocket, preferences: container.policyStore.state.rpcPreferences)
+                        .id(pocket.pocketAddress)
+                }
                 if !inboxVM.mutedApprovals.isEmpty {
                     DisclosureGroup("Muted requests (\(inboxVM.mutedApprovals.count))", isExpanded: $inboxVM.showMutedRequests) {
                         ForEach(inboxVM.mutedApprovals) { request($0) }
@@ -55,7 +59,7 @@ public struct HomeDashboardView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 6) {
             PostkeyWordmark()
             Spacer(minLength: 0)
             NavigationLink { AddressBookView(container: container) } label: {
@@ -93,35 +97,82 @@ public struct HomeDashboardView: View {
         }
     }
 
-    private var startHere: some View {
-        PostkeyCard {
-            Text("Where’s the code?").font(.title3.bold()).accessibilityAddTraits(.isHeader)
-            Text("Open Postkey in Grok Bot and tap Authorize. Scan the QR code in your browser, then compare the six digits.")
-                .foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
-            Divider()
-            Button { selectedTab = .connectAI } label: {
-                HStack {
-                    Label("Add Postkey to an app", systemImage: "plus.circle")
-                    Spacer()
-                    Image(systemName: "arrow.right")
-                }
-                .font(.subheadline.weight(.semibold))
-                .frame(minHeight: 44).contentShape(Rectangle())
+    private func identity(_ pocket: PocketConfiguration) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(pocket.pocketMode == .standardEOA ? "My wallet" : "Smart wallet")
+                    .font(.largeTitle.weight(.bold)).tracking(-1.25)
+                    .accessibilityAddTraits(.isHeader)
+                NavigationLink { ReceiveView(container: container) } label: {
+                    HStack(spacing: 4) {
+                        Text(verbatim: PostkeyAddressPill(pocket.pocketAddress).compactAddress)
+                            .font(.subheadline.monospaced().weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("Show full wallet address")
+                    .accessibilityValue(pocket.pocketAddress)
+                    .privacySensitive()
+            }
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            if !typeSize.isAccessibilitySize {
+                PostkeyHero().frame(maxWidth: 128, maxHeight: 124)
+            }
+        }.padding(.vertical, 3)
+    }
+
+    private var shortcuts: some View {
+        let layout = typeSize >= .xxLarge
+            ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        return layout {
+            Button { scanning = true } label: {
+                Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                    .font(.headline).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .foregroundStyle(PostkeyTheme.onAccent)
+                    .background(PostkeyTheme.textPrimary, in: Capsule())
+            }
+            .accessibilityHint("Scan the code from Grok Bot or another app.")
+            NavigationLink { ReceiveView(container: container) } label: {
+                Label("Receive", systemImage: "arrow.down.left")
+                    .font(.headline).padding(.horizontal, 18).padding(.vertical, 12)
+                    .frame(maxWidth: typeSize >= .xxLarge ? .infinity : nil, minHeight: 54)
+                    .background(PostkeyTheme.surfaceElevated, in: Capsule())
             }
         }
+        .buttonStyle(PostkeyPressStyle())
+    }
+
+    private var startHere: some View {
+        Button { selectedTab = .connectAI } label: {
+            HStack(spacing: 14) {
+                PostkeyIcon("link")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Connect an app").font(.headline)
+                    Text("Get the link for Grok Bot or Claude.")
+                        .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right").font(.callout.weight(.semibold))
+            }
+            .contentShape(Rectangle()).padding(.vertical, 8)
+        }.buttonStyle(PostkeyPressStyle())
     }
 
     private var appAccess: some View {
         Button { selectedTab = .connectAI } label: {
-            HStack(spacing: 14) {
-                PostkeyIcon("square.grid.2x2.fill")
-                Text("Manage apps").font(.headline).foregroundStyle(PostkeyTheme.textPrimary)
+            HStack(spacing: 12) {
+                PostkeyIcon("square.grid.2x2")
+                Text("Manage apps").font(.headline)
                 Spacer()
-                Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PostkeyTheme.textSecondary)
+                Image(systemName: "chevron.right").font(.footnote.bold())
             }
-            .padding(16)
-            .background(PostkeyTheme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(.vertical, 8).contentShape(Rectangle())
         }.buttonStyle(PostkeyPressStyle())
     }
 
@@ -204,94 +255,5 @@ public struct HomeDashboardView: View {
                 }.foregroundStyle(PostkeyTheme.accent)
             }
         }.buttonStyle(PostkeyPressStyle())
-    }
-}
-
-private struct WalletPass: View {
-    let pocket: PocketConfiguration
-    let container: AppContainer
-    @State private var copied = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .top) {
-                Text(pocket.pocketMode == .standardEOA ? "My wallet" : "Smart wallet")
-                    .font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                Spacer()
-                PostkeyMark().frame(width: 30, height: 30).accessibilityHidden(true)
-            }
-            Spacer(minLength: 72)
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 10) {
-                    addressButton.fixedSize()
-                    Spacer(minLength: 0)
-                    receiveButton.fixedSize()
-                }
-                VStack(alignment: .leading, spacing: 12) {
-                    addressButton
-                    receiveButton
-                }
-            }
-        }
-        .padding(20)
-        .frame(maxWidth: .infinity, minHeight: 215, alignment: .leading)
-        .foregroundStyle(.white)
-        .background {
-            ZStack {
-                LinearGradient(colors: [PostkeyTheme.ink, PostkeyTheme.indigo, PostkeyTheme.ink],
-                               startPoint: .bottomLeading, endPoint: .topTrailing)
-                PostkeyWave()
-                LinearGradient(stops: [
-                    .init(color: PostkeyTheme.ink.opacity(0.68), location: 0),
-                    .init(color: .clear, location: 0.42),
-                    .init(color: .clear, location: 0.53),
-                    .init(color: PostkeyTheme.ink.opacity(0.90), location: 0.88)
-                ], startPoint: .top, endPoint: .bottom)
-            }.accessibilityHidden(true)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(Color.white.opacity(0.2)))
-        .background {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(PostkeyTheme.periwinkle.opacity(0.7))
-                .padding(.horizontal, 14).offset(y: 7)
-        }
-        .shadow(color: PostkeyTheme.ink.opacity(0.15), radius: 12, y: 7)
-        .padding(.bottom, 7)
-        .buttonStyle(PostkeyPressStyle())
-    }
-
-    private var addressButton: some View {
-        Button {
-            UIPasteboard.general.string = pocket.pocketAddress
-            copied = true
-        } label: {
-            HStack(spacing: 7) {
-                Text(copied ? "Copied" : PostkeyAddressPill(pocket.pocketAddress).compactAddress)
-                    .font(.subheadline.monospaced().weight(.medium))
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    .font(.subheadline.weight(.medium))
-            }
-            .frame(minHeight: 44).contentShape(Rectangle())
-        }
-        .accessibilityLabel(copied ? "Wallet address copied" : "Copy wallet address")
-        .accessibilityValue(pocket.pocketAddress)
-        .sensoryFeedback(.success, trigger: copied) { _, value in value }
-        .task(id: copied) {
-            guard copied else { return }
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            copied = false
-        }
-    }
-
-    private var receiveButton: some View {
-        NavigationLink { ReceiveView(container: container) } label: {
-            Label("Receive", systemImage: "arrow.down.left")
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .foregroundStyle(PostkeyTheme.ink)
-                .background(.white, in: Capsule())
-        }
     }
 }

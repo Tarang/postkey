@@ -52,12 +52,12 @@ private struct WalletTabs: View {
         TabView(selection: $selection) {
             HomeDashboardView(inboxVM: inbox, oauthVM: apps, freezeVM: freeze,
                               container: container, selectedTab: $selection)
-                .tabItem { Label("Home", systemImage: "wallet.bifold.fill") }
+                .tabItem { Label("Wallet", systemImage: "wallet.bifold") }
                 .badge(inbox.visibleApprovals.count + inbox.rejectedDecodeItems.count)
                 .tag(PostkeyTab.home)
 
             ConnectAIView(viewModel: apps, container: container)
-                .tabItem { Label("Apps", systemImage: "square.grid.2x2.fill") }
+                .tabItem { Label("Apps", systemImage: "square.grid.2x2") }
                 .badge(apps.pendingConsents.count)
                 .tag(PostkeyTab.connectAI)
 

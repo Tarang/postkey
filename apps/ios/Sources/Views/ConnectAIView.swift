@@ -5,25 +5,9 @@ public struct ConnectAIView: View {
     @Bindable public var viewModel: OAuthConsentViewModel
     public let container: AppContainer
 
-    @State private var app = AppChoice.grok
-    @State private var copied = false
     @State private var scanning = false
     @State private var revoke: ScopedBearerTokenInfo?
     @Environment(\.scenePhase) private var phase
-
-    private enum AppChoice: String, CaseIterable {
-        case grok = "Grok Bot"
-        case claude = "Claude"
-        case other = "Another app"
-
-        var instructions: String {
-            switch self {
-            case .grok: "Add the link to Grok Bot as an MCP server. Open Postkey in Grok Bot and tap Authorize."
-            case .claude: "In Claude, add a custom connector named Postkey. Paste the link and connect."
-            case .other: "Add the link as a remote MCP server in your app and connect."
-            }
-        }
-    }
 
     public var body: some View {
         NavigationStack {
@@ -35,34 +19,24 @@ public struct ConnectAIView: View {
                     PostkeyBanner(.info, title: message)
                 }
                 if viewModel.pendingConsents.isEmpty {
-                    if viewModel.activeConnectedAgents.isEmpty {
-                        connection
-                    } else {
-                        scanButton
-                        DisclosureGroup {
-                            connectionDetails
-                                .padding(.top, 12)
-                        } label: {
-                            Label("Add another app", systemImage: "plus.circle")
-                                .font(.headline).frame(minHeight: 44)
-                        }
-                    }
+                    connect
+                } else if let request = singleRequest {
+                    AppAccessIdentity(request: request)
                 } else {
-                    ForEach(viewModel.pendingConsents) { consent($0) }
+                    ForEach(viewModel.pendingConsents) { request in
+                        AppAccessIdentity(request: request)
+                        consentActions(request)
+                        Divider()
+                    }
                 }
             } detail: {
+                if let request = singleRequest {
+                    consentActions(request)
+                }
                 if !viewModel.activeConnectedAgents.isEmpty {
-                    Text("Connected apps").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    ForEach(viewModel.activeConnectedAgents) { access($0) }
+                    connected(viewModel.activeConnectedAgents)
                 } else if viewModel.pendingConsents.isEmpty {
-                    HStack(alignment: .top, spacing: 13) {
-                        PostkeyIcon("hand.raised.fill")
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("You approve every payment").font(.headline)
-                            Text("An app can only use the permissions you allow. You can disconnect it here at any time.")
-                                .foregroundStyle(PostkeyTheme.textSecondary).font(.subheadline)
-                        }
-                    }.padding(.vertical, 6)
+                    ConnectionGuide(link: viewModel.mcpServerURLString)
                 }
                 if viewModel.isServerPaired {
                     NavigationLink { KeySetup(viewModel: viewModel) } label: {
@@ -122,58 +96,22 @@ public struct ConnectAIView: View {
         }
     }
 
-    private var scanButton: some View {
-        PostkeyPrimaryButton("Scan QR code", icon: "qrcode.viewfinder") { scanning = true }
-            .accessibilityHint("Scan the code from the app connection page.")
-    }
-
-    private var connection: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            PostkeyHeading("Connect an app", subtitle: "If you see a QR code in your browser, scan it here.")
-            scanButton
-            connectionDetails
-        }
-    }
-
-    private var connectionDetails: some View {
-        PostkeyCard {
-            Menu {
-                Picker("App", selection: $app) {
-                    ForEach(AppChoice.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-            } label: {
-                HStack(spacing: 12) {
-                    PostkeyIcon("link")
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("How to connect").font(.caption).foregroundStyle(PostkeyTheme.textSecondary)
-                        Text(app.rawValue).font(.headline).foregroundStyle(PostkeyTheme.textPrimary)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.up.chevron.down").font(.subheadline.weight(.semibold))
-                }.frame(minHeight: 44).contentShape(Rectangle())
-            }.accessibilityHint("Choose an app for instructions.")
-            Divider()
-            if let link = viewModel.mcpServerURLString {
-                Text(app.instructions).font(.subheadline).lineSpacing(2)
-                Text(link).font(.footnote.monospaced()).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-                PostkeySecondaryButton(copied ? "Link copied" : "Copy MCP link", icon: copied ? "checkmark" : "doc.on.doc") {
-                    UIPasteboard.general.string = link
-                    copied = true
-                }
-                .sensoryFeedback(.success, trigger: copied) { _, value in value }
-                .task(id: copied) {
-                    guard copied else { return }
-                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                    copied = false
-                }
-            } else {
-                Text("Use your Postkey link ending in /mcp to add a remote connector in \(app == .other ? "your app" : app.rawValue). Open the connection page.")
-                    .font(.subheadline).lineSpacing(2)
+    private var connect: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            if viewModel.activeConnectedAgents.isEmpty {
+                ConnectionIllustration()
+                PostkeyHeading("Connect an app", subtitle: "Review what an app can do. You’ll still approve every payment.")
             }
-            Text("Scan the QR code on that page. Check that the six digits match and review what the app can do.")
-                .font(.subheadline).lineSpacing(2)
+            PostkeyPrimaryButton("Scan QR code", icon: "qrcode.viewfinder") { scanning = true }
+                .accessibilityHint("Scan the code in your browser or choose a screenshot.")
+            if !viewModel.activeConnectedAgents.isEmpty {
+                DisclosureGroup {
+                    ConnectionGuide(link: viewModel.mcpServerURLString).padding(.top, 8)
+                } label: {
+                    Label("Set up another app", systemImage: "plus.circle")
+                        .font(.headline).frame(minHeight: 44)
+                }
+            }
         }
     }
 
@@ -181,43 +119,20 @@ public struct ConnectAIView: View {
         AntiPoisoningAnalyzer.sanitizeUntrustedText(value, maxLength: 255)
     }
 
-    private func permissions(_ scopes: [String]) -> some View {
-        ForEach(scopes.indices, id: \.self) { index in
-            let scope = scopes[index]
-            let allowed = AllowedAgentScope(rawValue: scope)
-            Label(allowed?.humanDescription ?? safe(scope), systemImage: allowed == nil ? "xmark.octagon" : "checkmark")
-                .font(.subheadline).foregroundStyle(allowed == nil ? PostkeyTheme.coral : PostkeyTheme.textSecondary)
-        }
+    private var singleRequest: PendingOAuthConsentDTO? {
+        viewModel.pendingConsents.count == 1 ? viewModel.pendingConsents.first : nil
     }
 
-    private func consent(_ request: PendingOAuthConsentDTO) -> some View {
+    private func consentActions(_ request: PendingOAuthConsentDTO) -> some View {
         let blocked = request.scopes.isEmpty || !AllowedAgentScope.forbiddenScopes(in: request.scopes).isEmpty
-        return PostkeyCard {
-            PostkeyStatusBadge("Access request", color: PostkeyTheme.amber)
-            if request.isGrokBot {
-                Text("Grok Bot").font(.title.bold())
-                Text("Registered as \(safe(request.clientName))").foregroundStyle(PostkeyTheme.textSecondary)
-            } else {
-                Text(safe(request.clientName)).font(.title.bold())
-            }
-            Text("Returns to \(safe(request.redirectHost))").font(.body.monospaced())
-            if let code = request.verificationCode {
-                Text(safe(code)).font(.title.monospaced().bold()).tracking(2)
-                    .frame(maxWidth: .infinity).padding(.vertical)
-                    .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 16))
-            }
-            Text("Only continue if you started this connection, recognize the address and see the same details in your browser.")
-                .font(.subheadline.weight(.medium))
-            Divider()
-            Text("Requested access").font(.headline)
-            permissions(request.scopes)
+        return VStack(alignment: .leading, spacing: 18) {
+            AppPermissionList(scopes: request.scopes)
             if blocked {
                 PostkeyBanner(.error, title: "Unsupported permissions", message: "This request can’t be approved.")
             } else {
-                Text("You’ll review payments separately.").font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
-                TimelineView(.explicit([Date(timeIntervalSince1970: TimeInterval(request.expiresAt))])) { _ in
-                    if Int64(Date().timeIntervalSince1970) >= request.expiresAt {
-                        PostkeyBanner(.warning, title: "This request expired", message: "Start again from the app you want to connect.")
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    if Int64(context.date.timeIntervalSince1970) >= request.expiresAt {
+                        PostkeyBanner(.warning, title: "Request expired", message: "Start a new connection in your app.")
                     } else {
                         PostkeyPrimaryButton("Allow access", icon: "link") {
                             Task { await viewModel.decideConsent(request, approve: true) }
@@ -225,42 +140,163 @@ public struct ConnectAIView: View {
                     }
                 }
             }
-            PostkeySecondaryButton("Deny", foreground: PostkeyTheme.coral) {
+            PostkeySecondaryButton("Deny access", foreground: PostkeyTheme.coral) {
                 Task { await viewModel.decideConsent(request, approve: false) }
             }
         }.disabled(viewModel.isBusy)
     }
 
-    private func access(_ token: ScopedBearerTokenInfo) -> some View {
-        let muted = container.policyStore.isAgentMuted(token.effectiveClientId)
-        return PostkeyCard {
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 14) {
-                    Divider()
-                    Text("Allowed actions").font(.subheadline.bold())
-                    permissions(token.scopes)
-                    PostkeySecondaryButton(muted ? "Unmute requests" : "Mute requests", icon: muted ? "bell" : "bell.slash") {
-                        Task { await viewModel.toggleAgentMute(clientId: token.effectiveClientId) }
-                    }
-                    Button("Revoke access", role: .destructive) { revoke = token }
-                        .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
-                }.padding(.top, 4)
-            } label: {
-                HStack(spacing: 12) {
-                    PostkeyIcon(token.tokenType == "static" ? "key" : "square.grid.2x2.fill")
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(safe(token.label)).font(.headline)
-                        if muted {
-                            PostkeyStatusBadge("Muted", color: PostkeyTheme.amber)
-                        } else {
-                            Text("Added \(Date(timeIntervalSince1970: TimeInterval(token.createdAt)), style: .date)")
-                                .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
-                        }
-                    }
-                }.frame(minHeight: 44).contentShape(Rectangle())
+    private func connected(_ tokens: [ScopedBearerTokenInfo]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Connected apps").font(.title2.weight(.semibold)).tracking(-0.5)
+                .accessibilityAddTraits(.isHeader)
+            PostkeyCard(padding: 16) {
+                ForEach(tokens) { token in
+                    if token.id != tokens.first?.id { Divider() }
+                    access(token)
+                }
             }
         }
     }
+
+    private func access(_ token: ScopedBearerTokenInfo) -> some View {
+        let muted = container.policyStore.isAgentMuted(token.effectiveClientId)
+        return DisclosureGroup {
+            VStack(alignment: .leading, spacing: 14) {
+                Divider()
+                AppPermissionList(scopes: token.scopes, reviewing: false)
+                PostkeySecondaryButton(muted ? "Unmute requests" : "Mute requests", icon: muted ? "bell" : "bell.slash") {
+                    Task { await viewModel.toggleAgentMute(clientId: token.effectiveClientId) }
+                }
+                Button("Revoke access", role: .destructive) { revoke = token }
+                    .font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
+            }.padding(.top, 10)
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: token.tokenType == "static" ? "key.fill" : "square.stack.3d.up.fill")
+                    .font(.title3.weight(.medium)).foregroundStyle(PostkeyTheme.textPrimary)
+                    .frame(width: 44, height: 44)
+                    .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: safe(token.label)).font(.headline).foregroundStyle(PostkeyTheme.textPrimary)
+                    if muted {
+                        Label("Muted", systemImage: "bell.slash").font(.subheadline).foregroundStyle(PostkeyTheme.amber)
+                    } else {
+                        Text("Added \(Date(timeIntervalSince1970: TimeInterval(token.createdAt)), style: .date)")
+                            .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                    }
+                }
+            }.frame(minHeight: 46).contentShape(Rectangle())
+        }
+    }
+}
+
+private struct ConnectionGuide: View {
+    let link: String?
+    @State private var app = App.grok
+    @State private var copied = false
+
+    private enum App: String, CaseIterable {
+        case grok = "Grok Bot"
+        case claude = "Claude"
+        case other = "Another app"
+
+        var instructions: String {
+            switch self {
+            case .grok: "In Grok Bot, add Postkey as an MCP server. Paste the link, then select Authorize to get your QR code."
+            case .claude: "In Claude, add a custom connector called Postkey. Paste the link and connect to get your QR code."
+            case .other: "Add Postkey as a remote MCP server. Paste the link and connect to get your QR code."
+            }
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Need a QR code?").font(.title3.weight(.semibold)).tracking(-0.4)
+                .accessibilityAddTraits(.isHeader)
+            PostkeyCard {
+                Menu {
+                    Picker("Choose an app", selection: $app) {
+                        ForEach(App.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
+                    }
+                } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: app == .grok ? "sparkles" : app == .claude ? "message" : "square.grid.2x2")
+                            .foregroundStyle(PostkeyTheme.accent)
+                        Text(app.rawValue).foregroundStyle(PostkeyTheme.textPrimary)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.up.chevron.down").font(.subheadline.weight(.semibold))
+                    }.font(.headline).frame(minHeight: 44).contentShape(Rectangle())
+                }
+                .accessibilityHint("Choose an app for setup instructions.")
+                Text(app.instructions).font(.subheadline).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                Divider()
+                if let link {
+                    Button {
+                        UIPasteboard.general.string = link
+                        copied = true
+                    } label: {
+                        HStack(spacing: 12) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(copied ? "Link copied" : "Copy MCP link").font(.subheadline.weight(.semibold))
+                                Text(verbatim: link).font(.caption.monospaced()).foregroundStyle(PostkeyTheme.textSecondary)
+                                    .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                            Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.body.weight(.medium))
+                                .accessibilityHidden(true)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(PostkeyPressStyle())
+                    .foregroundStyle(PostkeyTheme.accent)
+                    .accessibilityLabel(copied ? "Link copied" : "Copy MCP link")
+                    .accessibilityValue(link)
+                    .sensoryFeedback(.success, trigger: copied) { _, value in value }
+                    .task(id: copied) {
+                        guard copied else { return }
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        copied = false
+                    }
+                } else {
+                    Text("Use the Postkey link ending in /mcp from your setup.")
+                        .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                }
+            }
+        }
+    }
+}
+
+// A generic app symbol keeps the setup illustration independent of account data.
+private struct ConnectionIllustration: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var joined = false
+
+    var body: some View {
+        HStack(spacing: 4) {
+            PostkeyMark().foregroundStyle(.white).padding(14).frame(width: 68, height: 68)
+                .background(PostkeyTheme.ink, in: tile)
+                .overlay(tile.strokeBorder(.white.opacity(0.16), lineWidth: 1))
+                .rotationEffect(.degrees(joined ? -9 : -15))
+            ZStack {
+                Capsule().fill(PostkeyTheme.flame.opacity(0.4)).frame(height: 2)
+                Image(systemName: "link").font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(PostkeyTheme.accent).frame(width: 36, height: 36)
+                    .background(PostkeyTheme.canvas, in: Circle())
+            }.frame(maxWidth: 80)
+            Image(systemName: "sparkles").font(.system(size: 30, weight: .medium))
+                .foregroundStyle(PostkeyTheme.ink).frame(width: 68, height: 68)
+                .background(PostkeyTheme.flame.gradient, in: tile)
+                .rotationEffect(.degrees(joined ? 9 : 15))
+        }
+        .frame(maxWidth: .infinity).frame(height: 96)
+        .onAppear {
+            withAnimation(reduceMotion ? nil : .spring(duration: 0.55, bounce: 0.32)) { joined = true }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private var tile: RoundedRectangle { RoundedRectangle(cornerRadius: 20, style: .continuous) }
 }
 
 // Creating a bearer credential always requires an explicit action after reviewing scopes.

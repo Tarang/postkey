@@ -35,7 +35,7 @@ public struct PairingScannerView: View {
                 result
             }
         }
-        .navigationTitle(viewModel.pendingLink == nil ? "Connect an app" : "Review access")
+        .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
         .navigationBarBackButtonHidden(viewModel.isBusy)
         .toolbar(.visible, for: .navigationBar)
@@ -53,9 +53,19 @@ public struct PairingScannerView: View {
         .sensoryFeedback(.success, trigger: viewModel.linkedApp?.id) { _, id in id != nil }
     }
 
+    private var navigationTitle: String {
+        switch viewModel.step {
+        case .scanQR: "Connect an app"
+        case .awaitingCommitmentConfirmation(_, let challenge, _):
+            challenge.consent == nil ? "Link iPhone" : "Review access"
+        case .reviewLink: "Review access"
+        case .paired: "Postkey"
+        }
+    }
+
     private var scanner: some View {
         AdaptiveColumns {
-            PostkeyHeading("Scan QR code", subtitle: "Point your camera at the code in your browser.")
+            PostkeyHeading("Scan QR code", subtitle: "Frame the code on the Postkey page in your browser.")
             camera
             if let error = viewModel.errorMessage {
                 PostkeyBanner(.error, title: "Couldn’t read this request", message: error)
@@ -64,17 +74,27 @@ public struct PairingScannerView: View {
                 ProgressView("Checking request…").frame(maxWidth: .infinity)
             }
         } detail: {
-            PostkeyCard {
-                Label("QR code on this iPhone?", systemImage: "iphone")
-                    .font(.headline).foregroundStyle(PostkeyTheme.accent)
-                Text("Take a screenshot of your connection page and choose it here. Keep the code private.")
-                    .foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("On this iPhone?").font(.title3.weight(.semibold)).tracking(-0.4)
+                    .accessibilityAddTraits(.isHeader)
+                Text("Take a screenshot of the QR code and choose it here. Keep it private.")
+                    .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
                 PhotosPicker(selection: $screenshot, matching: .images) {
-                    Label("Choose a screenshot", systemImage: "photo")
-                        .font(.headline).frame(maxWidth: .infinity, minHeight: 48)
-                        .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 15))
+                    Label("Choose a screenshot", systemImage: "photo.on.rectangle")
+                        .font(.headline).foregroundStyle(PostkeyTheme.textPrimary)
+                        .multilineTextAlignment(.center).padding(.horizontal, 16).padding(.vertical, 14)
+                        .frame(maxWidth: .infinity, minHeight: 52)
+                        .background(PostkeyTheme.surface, in: Capsule())
+                        .overlay(Capsule().strokeBorder(PostkeyTheme.border, lineWidth: 0.8))
                 }
-            }.disabled(viewModel.isBusy || screenshot != nil)
+                .buttonStyle(PostkeyPressStyle())
+                .accessibilityHint("Postkey reads the code on this device.")
+                Divider().padding(.top, 6)
+                Label("You’ll review access before connecting.", systemImage: "hand.raised")
+                    .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
+            }
+            .disabled(viewModel.isBusy || screenshot != nil)
         }
         .task(id: screenshot) {
             guard let item = screenshot else { return }
@@ -105,11 +125,12 @@ public struct PairingScannerView: View {
                     }
                 }
                 ScannerCorners()
-                    .stroke(PostkeyTheme.periwinkle, style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                    .stroke(PostkeyTheme.flame, style: StrokeStyle(lineWidth: 4, lineCap: .round))
                     .shadow(color: PostkeyTheme.ink.opacity(0.55), radius: 2)
                     .padding(20).allowsHitTesting(false).accessibilityHidden(true)
             }
-            .frame(height: 292)
+            .frame(maxWidth: .infinity)
+            .frame(height: 288)
             .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
             .accessibilityElement(children: .combine)
             .accessibilityLabel("QR scanner")
@@ -117,81 +138,21 @@ public struct PairingScannerView: View {
         }
     }
 
-    private func safe(_ text: String) -> String {
-        AntiPoisoningAnalyzer.sanitizeUntrustedText(text, maxLength: 512)
-    }
-
-    private func appName(_ request: PendingOAuthConsentDTO) -> String {
-        request.isGrokBot ? "Grok Bot" : safe(request.clientName)
-    }
-
     private func review(_ request: PendingOAuthConsentDTO, firstLink: Bool, expires: Int64) -> some View {
         AdaptiveColumns {
-            VStack(alignment: .leading, spacing: 6) {
-                Text(verbatim: appName(request))
-                    .font(.system(.largeTitle, design: .rounded, weight: .bold))
-                    .accessibilityAddTraits(.isHeader)
-                if request.isGrokBot {
-                    Text("Registered as \(safe(request.clientName))").font(.subheadline)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                }
-            }
-            comparisonCode(request.verificationCode ?? "")
-            VStack(alignment: .leading, spacing: 7) {
-                Text("Returns to").font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
-                Text(verbatim: safe(request.redirectHost))
-                    .font(.body.monospaced().weight(.semibold))
-                    .environment(\.layoutDirection, .leftToRight)
-                Text("Only continue if you started this connection, recognize the address and see the same code in your browser.")
-                    .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
-            }.fixedSize(horizontal: false, vertical: true)
+            AppAccessIdentity(request: request)
         } detail: {
-            PostkeyCard {
-                Text("Requested access").font(.headline).accessibilityAddTraits(.isHeader)
-                ForEach(request.scopes.indices, id: \.self) { index in
-                    let value = request.scopes[index]
-                    Label {
-                        Text(AllowedAgentScope(rawValue: value)?.humanDescription ?? safe(value))
-                    } icon: {
-                        Image(systemName: "checkmark").foregroundStyle(PostkeyTheme.accent)
-                    }.font(.subheadline)
-                }
-                Divider()
-                Label("You still approve each payment.", systemImage: "lock.fill")
-                    .font(.subheadline.weight(.medium)).foregroundStyle(PostkeyTheme.accent)
-            }
+            AppPermissionList(scopes: request.scopes)
             actions(expires: expires, firstLink: firstLink,
                     title: firstLink ? "Allow with \(viewModel.biometryName)" : "Allow access")
         }
-    }
-
-    private func comparisonCode(_ code: String) -> some View {
-        VStack(spacing: 8) {
-            Text("Match this code in your browser")
-                .font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
-            Text(verbatim: code)
-                .font(.system(.largeTitle, design: .rounded, weight: .bold).monospacedDigit())
-                .tracking(6).lineLimit(1).minimumScaleFactor(0.5)
-                .environment(\.layoutDirection, .leftToRight)
-                .accessibilityLabel(code.map { String($0) }.joined(separator: " "))
-        }
-        .foregroundStyle(.white)
-        .padding(20)
-        .frame(maxWidth: .infinity)
-        .background {
-            LinearGradient(colors: [PostkeyTheme.ink, PostkeyTheme.indigo],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            PostkeyWave().opacity(0.25)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .privacySensitive()
     }
 
     // Original owner-generated codes have no app consent, so keep the
     // fingerprint check and never imply that scanning one grants app access.
     private func ownerLink(_ qr: PairingQRPayload, expires: Int64) -> some View {
         AdaptiveColumns {
-            PostkeyHeading("Link this iPhone", subtitle: "Check that the address and fingerprint exactly match the computer that showed this code.")
+            PostkeyHeading("Link this iPhone", subtitle: "Check that the address and fingerprint match the original setup details.")
             PostkeyCard {
                 Text("Address").font(.headline)
                 Text(verbatim: qr.workerUrl).font(.subheadline.monospaced())
@@ -248,19 +209,29 @@ public struct PairingScannerView: View {
 
     private var result: some View {
         AdaptiveColumns {
-            PostkeyArtwork(kind: viewModel.errorMessage == nil ? .pairing : .apps)
+            PostkeyHero()
+                .frame(maxWidth: .infinity)
+                .frame(height: 196)
+                .overlay(alignment: .bottom) {
+                    Image(systemName: viewModel.errorMessage == nil ? "checkmark" : "exclamationmark")
+                        .font(.system(size: 21, weight: .bold))
+                        .foregroundStyle(PostkeyTheme.canvas)
+                        .frame(width: 48, height: 48)
+                        .background(PostkeyTheme.textPrimary, in: Circle())
+                        .overlay(Circle().strokeBorder(PostkeyTheme.canvas, lineWidth: 3))
+                }
+                .accessibilityHidden(true)
             if let app = viewModel.linkedApp {
-                PostkeyHeading("Access allowed", subtitle: "Return to your browser to finish connecting \(appName(app)).")
+                PostkeyHeading("Access allowed", subtitle: "Return to your browser to finish connecting \(app.appDisplayName).")
             } else if let error = viewModel.errorMessage {
                 PostkeyBanner(.warning, title: "Check app access", message: error)
             } else {
                 PostkeyHeading("iPhone linked", subtitle: "You can now review app requests.")
             }
         } detail: {
-            PostkeyCard {
-                Text("App access").font(.headline)
-                Text("In Apps, you can review permissions or disconnect an app at any time.")
-                    .foregroundStyle(PostkeyTheme.textSecondary)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("In Apps, you can check permissions or disconnect an app at any time.")
+                    .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
                 PostkeyPrimaryButton("Go to Apps", icon: "arrow.right") {
                     dismiss()
                     tab.wrappedValue = .connectAI
@@ -268,6 +239,119 @@ public struct PairingScannerView: View {
                 scanAgain
             }
         }
+    }
+}
+
+private extension PendingOAuthConsentDTO {
+    var appDisplayName: String {
+        isGrokBot ? "Grok Bot" : AntiPoisoningAnalyzer.sanitizeUntrustedText(clientName, maxLength: 512)
+    }
+}
+
+// Present the same identity and exact return host whether opened from the QR or Apps.
+struct AppAccessIdentity: View {
+    let request: PendingOAuthConsentDTO
+
+    private func safe(_ text: String) -> String {
+        AntiPoisoningAnalyzer.sanitizeUntrustedText(text, maxLength: 512)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(verbatim: request.appDisplayName)
+                    .font(.largeTitle.bold()).tracking(-0.9)
+                    .accessibilityAddTraits(.isHeader)
+                if request.isGrokBot {
+                    Text("Registered as \(safe(request.clientName))")
+                        .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                }
+            }
+            if let code = request.verificationCode, !code.isEmpty {
+                verificationSlip(safe(code))
+            }
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Returns to").font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                Text(verbatim: safe(request.redirectHost))
+                    .font(.body.monospaced().weight(.semibold))
+                    .environment(\.layoutDirection, .leftToRight)
+                Text("Continue only if you started this request and the details match your browser.")
+                    .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func verificationSlip(_ code: String) -> some View {
+        let sixDigits = code.utf8.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) }
+        return VStack(spacing: 9) {
+            Text("Match this code in your browser")
+                .font(.subheadline.weight(.medium)).multilineTextAlignment(.center)
+                .foregroundStyle(PostkeyTheme.textSecondary)
+            if sixDigits {
+                Text(verbatim: "\(code.prefix(3)) \(code.suffix(3))")
+                    .font(.largeTitle.weight(.semibold).monospacedDigit())
+                    .tracking(4).lineLimit(1).minimumScaleFactor(0.5)
+                    .environment(\.layoutDirection, .leftToRight)
+                    .accessibilityLabel(code.map { String($0) }.joined(separator: " "))
+            } else {
+                Text(verbatim: code).font(.title3.monospaced().weight(.semibold))
+                    .multilineTextAlignment(.center).environment(\.layoutDirection, .leftToRight)
+            }
+        }
+        .padding(.vertical, 18).padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
+        .background(PostkeyTheme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(alignment: .leading) { notch }
+        .overlay(alignment: .trailing) { notch }
+        .privacySensitive()
+    }
+
+    private var notch: some View {
+        Circle().fill(PostkeyTheme.canvas).frame(width: 20, height: 20)
+            .frame(width: 0).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+struct AppPermissionList: View {
+    let scopes: [String]
+    var reviewing = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(reviewing ? "Requested access" : "Allowed actions")
+                .font(.headline).accessibilityAddTraits(.isHeader)
+            ForEach(scopes.indices, id: \.self) { index in
+                permission(scopes[index])
+            }
+            if reviewing {
+                Divider()
+                Label("You approve every payment.", systemImage: "lock.fill")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(PostkeyTheme.accent)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func permission(_ value: String) -> some View {
+        let scope = AllowedAgentScope(rawValue: value)
+        let symbol: String = switch scope {
+        case .portfolioRead: "wallet.bifold"
+        case .inspectRead: "shield"
+        case .quoteCreate: "arrow.left.arrow.right"
+        case .approvalRequest: "paperplane"
+        case .approvalRead: "clock"
+        case .approvalCancel: "xmark.circle"
+        case nil: "exclamationmark.octagon"
+        }
+        return Label {
+            Text(verbatim: scope?.humanDescription ?? AntiPoisoningAnalyzer.sanitizeUntrustedText(value, maxLength: 255))
+        } icon: {
+            Image(systemName: symbol).foregroundStyle(scope == nil ? PostkeyTheme.coral : PostkeyTheme.textSecondary)
+        }
+        .font(.subheadline)
+        .foregroundStyle(scope == nil ? PostkeyTheme.coral : PostkeyTheme.textPrimary)
     }
 }
 
@@ -359,7 +443,7 @@ final class CameraPreviewContainerView: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(red: 0.055, green: 0.071, blue: 0.18, alpha: 1.0)
+        backgroundColor = UIColor(PostkeyTheme.ink)
         addSubview(statusLabel)
         NSLayoutConstraint.activate([
             statusLabel.centerXAnchor.constraint(equalTo: centerXAnchor),

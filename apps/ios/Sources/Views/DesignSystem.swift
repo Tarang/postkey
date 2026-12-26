@@ -11,24 +11,22 @@ public enum PostkeyTheme {
         })
     }
 
-    // Fixed pigments for illustrations and pass surfaces in either appearance.
-    public static let ink = Color(red: 0.055, green: 0.071, blue: 0.18)
-    public static let indigo = Color(red: 80 / 255, green: 70 / 255, blue: 229 / 255)
-    public static let periwinkle = Color(red: 180 / 255, green: 189 / 255, blue: 1)
-
-    public static let canvas = adaptive(0xF4F5FB, 0x08090F)
-    public static let surface = adaptive(0xFFFFFF, 0x161720)
-    public static let surfaceElevated = adaptive(0xEDEFF8, 0x242637)
-    public static let border = adaptive(0xDDE0EE, 0x313345)
-    public static let accent = adaptive(0x5046E5, 0xB4BDFF)
-    public static let cyan = adaptive(0x006481, 0x83E5FF)
-    public static let emerald = adaptive(0x006E56, 0x6EE7C6)
-    public static let amber = adaptive(0x8A4A00, 0xFFCA7B)
-    public static let coral = adaptive(0xBB2544, 0xFF91A3)
-    public static let textPrimary = adaptive(0x10132A, 0xF7F8FF)
-    public static let textSecondary = adaptive(0x4E546B, 0xB5B9D0)
-    public static let textMuted = adaptive(0x606780, 0x9DA2BC)
-    static let onAccent = adaptive(0xFFFFFF, 0x0E122E)
+    // Fixed colors are reserved for illustration and camera surfaces.
+    public static let ink = Color(red: 0.10, green: 0.09, blue: 0.08)
+    public static let flame = Color(red: 1, green: 0.33, blue: 0.08)
+    public static let canvas = adaptive(0xF8F7F3, 0x10100F)
+    public static let surface = adaptive(0xFFFFFF, 0x1E1E1B)
+    public static let surfaceElevated = adaptive(0xEEEDE8, 0x2B2B28)
+    public static let border = adaptive(0xDFDFD9, 0x393935)
+    public static let accent = adaptive(0xB33909, 0xFF9A62)
+    public static let cyan = adaptive(0x17627F, 0x94D5FF)
+    public static let emerald = adaptive(0x006C47, 0x72E9BD)
+    public static let amber = adaptive(0x824408, 0xFFCD88)
+    public static let coral = adaptive(0xB51E3C, 0xFF929F)
+    public static let textPrimary = adaptive(0x191917, 0xFAF9F4)
+    public static let textSecondary = adaptive(0x5F5E59, 0xBBBCB4)
+    public static let textMuted = adaptive(0x686862, 0xADADA4)
+    static let onAccent = adaptive(0xFFFFFF, 0x171713)
 }
 
 // MARK: - Sensitive Local-Only Expiring Pasteboard Helper
@@ -198,7 +196,7 @@ public struct PostkeyCard<Content: View>: View {
     }
 
     public var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 26, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 24, style: .continuous)
         VStack(alignment: .leading, spacing: 14) {
             content()
         }
@@ -206,9 +204,9 @@ public struct PostkeyCard<Content: View>: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             shape.fill(background)
-                .shadow(color: PostkeyTheme.ink.opacity(0.046), radius: 11, y: 5)
+                .shadow(color: PostkeyTheme.ink.opacity(0.025), radius: 6, y: 3)
         }
-        .overlay(shape.strokeBorder(contrast == .increased ? PostkeyTheme.textMuted : borderColor, lineWidth: 0.6))
+        .overlay(shape.strokeBorder(contrast == .increased ? PostkeyTheme.textMuted : borderColor.opacity(0.54), lineWidth: 0.65))
     }
 }
 
@@ -222,7 +220,7 @@ public struct PostkeyPrimaryButton: View {
     public init(
         _ title: String,
         icon: String? = nil,
-        tint: Color = PostkeyTheme.accent,
+        tint: Color = PostkeyTheme.textPrimary,
         isLoading: Bool = false,
         action: @escaping () -> Void
     ) {
@@ -244,7 +242,7 @@ public struct PostkeyPrimaryButton: View {
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.system(.headline, design: .rounded, weight: .semibold))
+                    .font(.system(.headline, design: .default, weight: .semibold))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -252,16 +250,7 @@ public struct PostkeyPrimaryButton: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 16).padding(.vertical, 14)
             .frame(minHeight: 56)
-            .background {
-                RoundedRectangle(cornerRadius: 19, style: .continuous)
-                    .fill(tint)
-                    .overlay {
-                        RoundedRectangle(cornerRadius: 19, style: .continuous)
-                            .strokeBorder(LinearGradient(colors: [.white.opacity(0.28), .clear],
-                                                         startPoint: .top, endPoint: .bottom), lineWidth: 1)
-                    }
-                    .shadow(color: tint.opacity(0.18), radius: 8, y: 4)
-            }
+            .background(tint, in: Capsule())
         }
         .buttonStyle(PostkeyPressStyle())
         .disabled(isLoading)
@@ -295,7 +284,7 @@ public struct PostkeySecondaryButton: View {
                         .accessibilityHidden(true)
                 }
                 Text(title)
-                    .font(.system(.callout, design: .rounded, weight: .semibold))
+                    .font(.system(.callout, design: .default, weight: .semibold))
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -303,7 +292,7 @@ public struct PostkeySecondaryButton: View {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 12).padding(.vertical, 12)
             .frame(minHeight: 50)
-            .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 17, style: .continuous))
+            .background(PostkeyTheme.surfaceElevated, in: Capsule())
         }
         .buttonStyle(PostkeyPressStyle())
     }
@@ -429,7 +418,7 @@ public struct PostkeyStatusBadge: View {
 
     public var body: some View {
         Text(text)
-            .font(.system(.caption, design: .rounded, weight: .semibold))
+            .font(.system(.caption, design: .default, weight: .semibold))
             .foregroundStyle(color)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
@@ -493,14 +482,12 @@ struct PostkeyHeading: View {
 
 struct PostkeyWordmark: View {
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 5) {
             PostkeyMark()
-                .foregroundStyle(.white)
-                .padding(6)
-                .frame(width: 37, height: 37)
-                .background(PostkeyTheme.indigo.gradient, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .foregroundStyle(PostkeyTheme.flame)
+                .frame(width: 27, height: 27)
                 .accessibilityHidden(true)
-            Text("Postkey").font(.system(.title2, design: .rounded, weight: .bold)).tracking(-0.6)
+            Text("Postkey").font(.title2.weight(.bold)).tracking(-0.9)
                 .foregroundStyle(PostkeyTheme.textPrimary)
         }
         .accessibilityAddTraits(.isHeader)
@@ -605,133 +592,25 @@ struct PostkeyMark: Shape {
     }
 }
 
-// A ribbon of hairlines that can be laid over a dark pass at any aspect ratio.
-// All coordinates are relative to the container. No screen-size assumptions.
-struct PostkeyWave: View {
-    var body: some View {
-        Canvas { context, size in
-            let colors = Gradient(colors: [PostkeyTheme.periwinkle, .white,
-                                           Color(red: 0.46, green: 0.95, blue: 1), PostkeyTheme.periwinkle])
-            let shading = GraphicsContext.Shading.linearGradient(
-                colors, startPoint: .zero, endPoint: CGPoint(x: size.width, y: size.height * 0.36)
-            )
-            let lines = min(48, max(18, Int(size.height / 5)))
-            let weight = min(1.1, max(0.5, size.height / 265))
-            func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
-                CGPoint(x: x * size.width, y: y * size.height)
-            }
-            for i in 0...lines {
-                let t = CGFloat(i) / CGFloat(lines)
-                var strand = Path()
-                strand.move(to: point(-0.06, 0.19 + 0.76 * t))
-                strand.addCurve(to: point(0.5, 0.56 + 0.19 * t),
-                                control1: point(0.22, 1.03 - 0.82 * t),
-                                control2: point(0.32, 0.2 + 0.79 * t))
-                strand.addCurve(to: point(1.06, 0.8 - 0.85 * t),
-                                control1: point(0.68, 0.92 - 0.41 * t),
-                                control2: point(0.79, -0.27 + 1.13 * t))
-                context.opacity = 0.25 + 0.55 * Double(t)
-                context.stroke(strand, with: shading, lineWidth: weight)
-            }
-        }
-        .clipped()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-    }
-}
-
-struct PostkeyArtwork: View {
-    @Environment(\.compactArtwork) private var compact
-    enum Kind { case wallet, pairing, apps }
-    let kind: Kind
-
-    private let pearl = Color(red: 0.90, green: 0.93, blue: 1)
-    private let ice = Color(red: 0.54, green: 0.95, blue: 1)
+// Keep the object independent of the background in both appearances.
+struct PostkeyHero: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
 
     var body: some View {
-        ZStack {
-            PostkeyTheme.ink
-            RadialGradient(colors: [PostkeyTheme.indigo, .clear], center: .topTrailing,
-                           startRadius: 0, endRadius: 300)
-            PostkeyWave().opacity(0.58)
-            Group {
-                switch kind {
-                case .wallet: wallet
-                case .pairing: pairing
-                case .apps: apps
+        Image("PostkeySculpture")
+            .resizable()
+            .scaledToFit()
+            .padding(5)
+            .shadow(color: PostkeyTheme.flame.opacity(0.12), radius: 14, y: 11)
+            .scaleEffect(appeared || reduceMotion ? 1 : 0.93)
+            .rotationEffect(.degrees(appeared || reduceMotion ? 0 : -5))
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .spring(duration: 0.7, bounce: 0.21)) {
+                    appeared = true
                 }
             }
-            .shadow(color: PostkeyTheme.ink.opacity(0.25), radius: 10, y: 9)
-            .scaleEffect(compact ? 0.72 : 1)
-        }
-        .frame(maxWidth: .infinity)
-        .frame(height: compact ? 132 : 184)
-        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .accessibilityHidden(true)
-        .allowsHitTesting(false)
-    }
-
-    private var wallet: some View {
-        ZStack {
-            pass(colors: [ice, .white, PostkeyTheme.periwinkle, ice])
-                .rotationEffect(.degrees(12))
-                .offset(x: 17, y: -13)
-            pass(colors: [PostkeyTheme.periwinkle, PostkeyTheme.indigo, PostkeyTheme.ink])
-                .overlay {
-                    PostkeyWave().clipShape(RoundedRectangle(cornerRadius: 18))
-                }
-                .overlay(alignment: .topLeading) {
-                    PostkeyMark().foregroundStyle(.white).frame(width: 28, height: 28).padding(12)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    Image(systemName: "lock.fill").font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(ice).padding(14)
-                }
-                .rotationEffect(.degrees(-10))
-                .offset(x: -15, y: 8)
-        }
-    }
-
-    private func pass(colors: [Color]) -> some View {
-        let outline = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return outline.fill(LinearGradient(colors: colors, startPoint: .topLeading, endPoint: .bottomTrailing))
-            .overlay(outline.strokeBorder(.white.opacity(0.55), lineWidth: 1))
-            .frame(width: 164, height: 104)
-            .shadow(color: PostkeyTheme.ink.opacity(0.4), radius: 8, y: 6)
-    }
-
-    private var pairing: some View {
-        ZStack {
-            ForEach(0..<3, id: \.self) { index in
-                let diameter = CGFloat(102 + 25 * index)
-                Circle().stroke(ice.opacity(0.6 - 0.15 * Double(index)), lineWidth: 0.8)
-                    .frame(width: diameter, height: diameter)
-            }
-            tile("checkmark", size: 82, background: pearl, foreground: PostkeyTheme.indigo)
-            Circle().fill(ice).frame(width: 9).offset(x: 45, y: -45)
-            Circle().fill(.white).frame(width: 6).offset(x: -58, y: 49)
-        }
-    }
-
-    private var apps: some View {
-        ZStack {
-            Ellipse().strokeBorder(ice.opacity(0.55), lineWidth: 1)
-                .frame(width: 234, height: 82).rotationEffect(.degrees(-18))
-            tile("bubble.left.fill", size: 56, background: PostkeyTheme.indigo, foreground: .white)
-                .rotationEffect(.degrees(-12)).offset(x: -85, y: 16)
-            tile("sparkles", size: 56, background: ice, foreground: PostkeyTheme.ink)
-                .rotationEffect(.degrees(12)).offset(x: 88, y: -18)
-            tile("link", size: 80, background: pearl, foreground: PostkeyTheme.indigo)
-        }
-    }
-
-    private func tile(_ symbol: String, size: CGFloat, background: Color, foreground: Color) -> some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.31, style: .continuous)
-        return Image(systemName: symbol)
-            .font(.system(size: size * 0.46, weight: .semibold))
-            .foregroundStyle(foreground)
-            .frame(width: size, height: size)
-            .background(background.gradient, in: shape)
-            .overlay(shape.strokeBorder(.white.opacity(0.56), lineWidth: 1))
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }

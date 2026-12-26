@@ -8,6 +8,7 @@ public struct HistoryRecoveryView: View {
     @State private var eventLimit = 20
     @State private var copiedReceipts = false
     @State private var selection: AuthorizationLogEntry?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public var body: some View {
         NavigationStack {
@@ -18,15 +19,16 @@ public struct HistoryRecoveryView: View {
                     PostkeyBanner(.error, title: "Activity check failed", message: "The record on this iPhone appears incomplete or changed.")
                 }
 
-                Picker("Activity type", selection: $filter) {
-                    ForEach(ActivityFilter.allCases, id: \.self) { item in
-                        Text(item.rawValue).tag(item)
-                    }
+                if typeSize.isAccessibilitySize {
+                    activityPicker.pickerStyle(.menu)
+                } else {
+                    activityPicker.pickerStyle(.segmented)
                 }
-                .pickerStyle(.segmented)
-                .onChange(of: filter) { _, _ in eventLimit = 20 }
-                timeline
+                if filter == .all, let setup = viewModel.currentWalletSetup {
+                    setupReceipt(setup)
+                }
             } detail: {
+                timeline
                 verificationCard
             }
             .navigationTitle("Activity")
@@ -36,47 +38,87 @@ public struct HistoryRecoveryView: View {
                 }
             }
             .sheet(item: $selection) { entry in
-                ActivityReceipt(entry: entry)
-                    .presentationDetents([.medium, .large])
+                ActivityReceipt(entry: entry, currentAddress: viewModel.pocketConfig?.pocketAddress)
+                    .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
             }
         }
     }
 
-    @ViewBuilder private var timeline: some View {
-        let events = viewModel.localLogEntries.filter(filter.includes)
-        if events.isEmpty {
-            VStack(spacing: 12) {
-                Image(systemName: filter.symbol)
-                    .font(.largeTitle)
-                    .foregroundStyle(PostkeyTheme.accent)
-                    .accessibilityHidden(true)
-                Text(filter.emptyTitle).font(.headline)
-                Text(filter.message)
-                    .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
-                    .multilineTextAlignment(.center)
+    private var activityPicker: some View {
+        Picker("Activity type", selection: $filter) {
+            ForEach(ActivityFilter.allCases, id: \.self) { item in
+                Text(item.rawValue).tag(item)
             }
-            .padding(24).frame(maxWidth: .infinity)
+        }
+        .onChange(of: filter) { _, _ in eventLimit = 20 }
+    }
+
+    private func setupReceipt(_ entry: AuthorizationLogEntry) -> some View {
+        Button { selection = entry } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Label("This wallet", systemImage: entry.display.icon)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(PostkeyTheme.accent)
+                    Spacer(minLength: 8)
+                    Image(systemName: "arrow.up.right")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(entry.display.title)
+                        .font(.title2.bold()).tracking(-0.45)
+                    Text(entry.timestamp, format: .dateTime.month(.wide).day().year().hour().minute())
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                }
+                Text(entry.setupExplanation ?? entry.summary)
+                    .font(.subheadline)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Label("Compare address", systemImage: "text.viewfinder")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PostkeyTheme.accent)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PostkeyTheme.flame.opacity(0.085), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Show the full wallet address and setup receipt.")
+        }
+        .buttonStyle(PostkeyPressStyle())
+    }
+
+    @ViewBuilder private var timeline: some View {
+        let pinned = filter == .all ? viewModel.currentWalletSetup?.id : nil
+        let events = viewModel.localLogEntries.filter { filter.includes($0) && $0.id != pinned }
+        if events.isEmpty && pinned == nil {
+            ContentUnavailableView(filter.emptyTitle, systemImage: filter.symbol, description: Text(filter.message))
         } else {
             let days = Dictionary(grouping: events.prefix(eventLimit)) {
                 Calendar.current.startOfDay(for: $0.timestamp)
             }
             ForEach(days.keys.sorted(by: >), id: \.self) { day in
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(day, format: .dateTime.weekday(.wide).day().month().year())
-                        .font(.subheadline.weight(.semibold)).foregroundStyle(PostkeyTheme.textSecondary)
+                VStack(alignment: .leading, spacing: 0) {
+                    dayHeading(day)
+                        .font(.headline)
                         .accessibilityAddTraits(.isHeader)
-                    PostkeyCard(padding: 16) {
-                        let entries = days[day] ?? []
-                        ForEach(entries) { entry in
-                            if entry.id != entries.first?.id { Divider() }
-                            Button { selection = entry } label: {
-                                ActivityRow(entry: entry)
-                            }
-                            .buttonStyle(PostkeyPressStyle())
+                        .padding(.bottom, 6)
+                    let entries = days[day] ?? []
+                    ForEach(entries) { entry in
+                        if entry.id != entries.first?.id { Divider().padding(.leading, 52) }
+                        Button { selection = entry } label: {
+                            ActivityRow(entry: entry)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(PostkeyPressStyle())
                     }
                 }
+                .padding(.top, 4)
             }
             if events.count > eventLimit {
                 PostkeySecondaryButton("Show earlier activity", icon: "chevron.down") { eventLimit += 20 }
@@ -84,11 +126,21 @@ public struct HistoryRecoveryView: View {
         }
     }
 
+    private func dayHeading(_ date: Date) -> Text {
+        if Calendar.current.isDateInToday(date) { return Text("Today") }
+        if Calendar.current.isDateInYesterday(date) { return Text("Yesterday") }
+        return Text(date, format: .dateTime.day().month(.wide).year())
+    }
+
     private var verificationCard: some View {
-        PostkeyCard {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Only actions taken on this iPhone appear here. Incoming transfers aren’t listed.")
+                .font(.footnote)
+                .foregroundStyle(PostkeyTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("\(viewModel.localLogEntries.count) events on this iPhone")
+                    Text("Saved events · \(viewModel.localLogEntries.count)")
                         .font(.subheadline)
                     if let head = viewModel.workerHeadStatus {
                         Text(head.workerSignatureVerified
@@ -126,11 +178,12 @@ public struct HistoryRecoveryView: View {
                 .padding(.top, 12)
             } label: {
                 Label(
-                    viewModel.isLocalHashChainValid ? "Local activity verified" : "Check activity log",
+                    viewModel.isLocalHashChainValid ? "Verified local log and receipts" : "Check activity log",
                     systemImage: viewModel.isLocalHashChainValid ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
                 )
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(viewModel.isLocalHashChainValid ? PostkeyTheme.emerald : PostkeyTheme.coral)
+                .foregroundStyle(viewModel.isLocalHashChainValid ? PostkeyTheme.textPrimary : PostkeyTheme.coral)
+                .frame(minHeight: 44)
             }
         }
     }
@@ -174,6 +227,15 @@ private enum ActivityFilter: String, CaseIterable {
 }
 
 private extension AuthorizationLogEntry {
+    var setupExplanation: String? {
+        switch eventType {
+        case "STANDARD_POCKET_CREATED": return "Postkey created a new address. The password protects its backup file."
+        case "SMART_POCKET_CREATED": return "Postkey created a smart wallet with Ledger recovery."
+        case "OFFLINE_RECOVERY_RESTORED": return "Postkey recovered this address from an encrypted Postkey backup."
+        default: return nil
+        }
+    }
+
     var display: (title: String, icon: String, color: Color) {
         let accent = PostkeyTheme.accent
         let caution = PostkeyTheme.coral
@@ -241,6 +303,7 @@ private struct ActivityRow: View {
 
 private struct ActivityReceipt: View {
     let entry: AuthorizationLogEntry
+    let currentAddress: String?
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -250,13 +313,24 @@ private struct ActivityReceipt: View {
                 PostkeyHeading(entry.display.title)
                 Text(entry.timestamp, format: .dateTime.day().month().year().hour().minute().second())
                     .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
-                PostkeyCard {
-                    Text(entry.summary).textSelection(.enabled)
-                    if let id = entry.approvalId {
-                        Divider()
-                        Text("Request ID").font(.footnote.weight(.semibold))
-                        Text(id).font(.footnote.monospaced()).textSelection(.enabled)
+                if let address = entry.setupAddress, let explanation = entry.setupExplanation {
+                    Text(explanation).font(.body).lineSpacing(3)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(currentAddress.flatMap(AddressFormatting.normalizeLowercase) == address
+                             ? "Current wallet address" : "Address at time of setup")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        MiddleHighlightAddressView(address: address, emphasizeMiddle: false)
+                        Text("Choose the same network in your other wallet and compare every character. Each address has its own balance.")
+                            .font(.subheadline).lineSpacing(2)
+                            .foregroundStyle(PostkeyTheme.textSecondary)
                     }
+                    .privacySensitive()
+                    DisclosureGroup("Original receipt") {
+                        receipt.padding(.top, 10)
+                    }
+                } else {
+                    receipt
                 }
             }
             .navigationTitle("Activity details")
@@ -265,6 +339,19 @@ private struct ActivityReceipt: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+    }
+
+    private var receipt: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: entry.summary).textSelection(.enabled)
+            if let id = entry.approvalId {
+                Divider()
+                Text("Request ID").font(.footnote.weight(.semibold))
+                Text(verbatim: id).font(.footnote.monospaced()).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .privacySensitive()
     }
 }
 
@@ -307,7 +394,7 @@ struct WalletBackupView: View {
                     viewModel.errorMessage = nil
                     showRestoreSheet = true
                 }
-                Text("Never send your backup or password to anyone, including an AI assistant.")
+                Text("Only a Postkey backup can restore this wallet. Never share your file, password or recovery words.")
                     .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
             }
         }
@@ -362,22 +449,10 @@ private struct BackupExportSheet: View {
                         copied = true
                     }
                 } else {
-                    PostkeyHeading("Protect your backup", subtitle: "You’ll need this password and the backup file to restore your wallet. Keep them in separate places.")
+                    PostkeyHeading("Protect your backup", subtitle: "Create a password for this copy. Older backup files still use their original passwords.")
                     PostkeyCard {
-                        PostkeyInputBox("New password") {
-                            SecureField("At least 12 characters", text: $viewModel.exportPassphrase)
-                                .textContentType(.newPassword)
-                        }
-                        PostkeyInputBox("Confirm password") {
-                            SecureField("Enter it again", text: $confirmation)
-                                .textContentType(.newPassword)
-                        }
-                        if !confirmation.isEmpty && confirmation != viewModel.exportPassphrase && !viewModel.isBusy {
-                            Text("The passwords don’t match.")
-                                .font(.footnote)
-                                .foregroundStyle(PostkeyTheme.coral)
-                        }
-                        PostkeyPrimaryButton("Create backup", icon: "lock.open", isLoading: viewModel.isBusy) {
+                        BackupPasswordFields(password: $viewModel.exportPassphrase, confirmation: $confirmation)
+                        PostkeyPrimaryButton("Create backup", icon: "lock.fill", isLoading: viewModel.isBusy) {
                             Task {
                                 await viewModel.exportStandardRecoveryKit()
                                 if viewModel.exportedRecoveryKitJson != nil {
@@ -386,7 +461,8 @@ private struct BackupExportSheet: View {
                                 }
                             }
                         }
-                        .disabled(confirmation != viewModel.exportPassphrase || confirmation.count < 12)
+                        .disabled(BackupInput.newPasswordIssue(viewModel.exportPassphrase) != nil
+                                  || confirmation != viewModel.exportPassphrase)
                     }
                     .disabled(viewModel.isBusy)
                 }

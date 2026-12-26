@@ -41,6 +41,14 @@ public final class HistoryRecoveryViewModel {
         container.policyStore.pocketConfig
     }
 
+    /// The local log can outlive a wallet replacement. Only pin a setup event
+    /// for the address currently on this iPhone and only from a verified log.
+    var currentWalletSetup: AuthorizationLogEntry? {
+        guard isLocalHashChainValid, let pocket = pocketConfig, pocket.isBackupVerified,
+              let current = AddressFormatting.normalizeLowercase(pocket.pocketAddress) else { return nil }
+        return container.authLog.entries.reversed().first { $0.setupAddress == current }
+    }
+
     public func syncWorkerAuditLog() async {
         guard let worker = container.policyStore.pairedWorker,
               let handle = try? container.loadOrInitializeDeviceIdentity() else {
@@ -59,9 +67,9 @@ public final class HistoryRecoveryViewModel {
             if let head = res.head {
                 let verified = try container.authLog.verifyAndRecordWorkerHead(head, worker: worker)
                 if verified {
-                    statusMessage = "Server activity verified through event #\(head.seq)."
+                    statusMessage = "Online activity verified through event #\(head.seq)."
                 } else {
-                    errorMessage = "Couldn’t verify the latest server activity. Check the log before approving more requests."
+                    errorMessage = "Couldn’t verify the latest online activity. Check the log before approving more requests."
                 }
             }
         } catch {
@@ -80,11 +88,14 @@ public final class HistoryRecoveryViewModel {
     }
 
     public func exportStandardRecoveryKit() async {
+        guard !isBusy else { return }
         errorMessage = nil
         statusMessage = nil
+        exportedRecoveryKitJson = nil
         let passphrase = exportPassphrase
-        guard passphrase.count >= 12 else {
-            errorMessage = "Choose a backup password of at least 12 characters."
+        if let issue = BackupInput.newPasswordIssue(passphrase) {
+            if BackupInput.looksLikeRecoveryWords(passphrase) { exportPassphrase = "" }
+            errorMessage = issue
             return
         }
         isBusy = true
@@ -112,9 +123,15 @@ public final class HistoryRecoveryViewModel {
     public func loadOfflineRestoreFile(url: URL) {
         errorMessage = nil
         offlineRestoreKitInput = ""
+        offlineRestorePassphrase = ""
         offlineRestoreFileName = nil
         do {
-            offlineRestoreKitInput = try SafeBackupFileReader.readUtf8File(url: url)
+            let text = try SafeBackupFileReader.readUtf8File(url: url)
+            if let issue = BackupInput.kitIssue(text) {
+                errorMessage = issue
+                return
+            }
+            offlineRestoreKitInput = text
             offlineRestoreFileName = url.lastPathComponent
         } catch {
             errorMessage = error.localizedDescription
@@ -122,10 +139,23 @@ public final class HistoryRecoveryViewModel {
     }
 
     public func performOfflineRestore() async {
+        guard !isBusy else { return }
         errorMessage = nil
         statusMessage = nil
         let kit = offlineRestoreKitInput
         let passphrase = offlineRestorePassphrase
+        if let issue = BackupInput.kitIssue(kit) {
+            offlineRestoreKitInput = ""
+            offlineRestorePassphrase = ""
+            offlineRestoreFileName = nil
+            errorMessage = issue
+            return
+        }
+        // A previous kit may use a password that is no longer allowed for new backups.
+        guard !passphrase.isEmpty else {
+            errorMessage = "Enter the original backup password."
+            return
+        }
         isBusy = true
         defer { isBusy = false }
         do {
@@ -152,6 +182,21 @@ public final class HistoryRecoveryViewModel {
             statusMessage = "Wallet restored and protected with \(container.biometricRecovery.biometryDisplayName)."
         } catch {
             errorMessage = "Couldn't unlock that backup file. Double-check your backup password and try again."
+        }
+    }
+}
+
+extension AuthorizationLogEntry {
+    /// Older receipts keep the wallet address in the event summary. Require
+    /// the wallet field specifically so a Ledger recovery address is never used.
+    var setupAddress: String? {
+        switch eventType {
+        case "STANDARD_POCKET_CREATED", "SMART_POCKET_CREATED", "OFFLINE_RECOVERY_RESTORED":
+            let words = summary.split(whereSeparator: \.isWhitespace)
+            guard let index = words.firstIndex(where: { $0.lowercased() == "wallet" }),
+                  index + 1 < words.endIndex else { return nil }
+            return AddressFormatting.normalizeLowercase(String(words[index + 1]))
+        default: return nil
         }
     }
 }

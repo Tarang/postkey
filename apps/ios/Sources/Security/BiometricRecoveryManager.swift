@@ -127,7 +127,7 @@ public final class BiometricRecoveryManager {
     public func recoveryGuidance(for mode: PocketMode) -> String {
         switch mode {
         case .standardEOA:
-            return "Because Postkey uses strict biometryCurrentSet protection, changing Face ID/Touch ID permanently invalidated the Secure Enclave wrapper key. Use History & Recovery Kit to restore your Standard Pocket from your Argon2id Recovery Kit or 24-word mnemonic, then re-bind to your current biometrics."
+            return "Changing Face ID or Touch ID invalidated this wallet’s biometryCurrentSet key. Restore your Postkey backup with its password to use the new biometric settings."
         case .smartAccountP256:
             return "Because Postkey uses strict biometryCurrentSet protection, changing Face ID/Touch ID permanently invalidated your Secure Enclave P-256 signing key. Use your offline Ledger Stax backup recovery owner to rotate to a new Secure Enclave P-256 key or sweep pocket funds safely."
         }
