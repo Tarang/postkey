@@ -71,7 +71,9 @@ export class EvmRpcClient {
   }
 
   public async call<T = string>(rpcUrl: string, method: string, params: unknown[]): Promise<T> {
-    const resp = await this.fetchImpl(rpcUrl, {
+    // Workers rejects global fetch when invoked as a method of an RPC client.
+    const fetchImpl = this.fetchImpl;
+    const resp = await fetchImpl(rpcUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({

@@ -137,7 +137,10 @@ it("preserves tiny balances in MCP text and keeps the CLI dust count separate", 
 it("checks Polygon USDT once at the connected address only when explicitly selected", async () => {
   const client = await connected();
   const calls: { url: string; method: string; params: unknown[] }[] = [];
-  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+  // Unlike an arrow mock, the Workers fetch implementation rejects an
+  // unrelated receiver. This must also work with the default RPC client.
+  vi.stubGlobal("fetch", async function (this: unknown, url: string, init: RequestInit) {
+    if (this !== undefined && this !== globalThis) throw new TypeError("Illegal invocation");
     const { method, params } = JSON.parse(String(init.body));
     calls.push({ url, method, params });
     if (method === "eth_chainId") return result("0x89");
