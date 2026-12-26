@@ -5,6 +5,8 @@ import { base64UrlToBytes, bytesToHex, hexToBytes } from "../src/crypto/encoding
 import { openApprovalEnvelope, verifyCompositeTranscript } from "../src/crypto/pq.js";
 import { getCoordinatorStub } from "../src/do/coordinator.js";
 import { verifyEventLogChain, type EventLogRow } from "../src/do/state-machine.js";
+import { EvmRpcClient } from "../src/providers/rpc.js";
+import { fetchPendingNonceHintForQuote } from "../src/routes/agent.js";
 import { PROTOCOL_VERSION, type Env, type SealedApprovalEnvelope } from "../src/types.js";
 import {
   createTestDevice,
@@ -619,6 +621,55 @@ describe("WalletCoordinatorDO State Machine, Reservations, Idempotency & Event L
       (verificationGas + callGas + preVerGas) * maxFeePerGas +
       BigInt(saXferDecoded.estimated_l1_data_fee_wei);
     expect(totalUserOpFee).toBeLessThanOrEqual(BigInt(saXferQ.max_total_fee_native_atomic));
+
+    // Smart Account nonce hint MUST call EntryPoint v0.7 getNonce(sender, 0) (selector 0x35567e1a), NOT eth_getTransactionCount!
+    let capturedRpcMethod = "";
+    let capturedCallTo = "";
+    let capturedCallData = "";
+    const mockSmartRpc = new EvmRpcClient({
+      fetchImpl: async (_url, init) => {
+        const rpcReq = JSON.parse(String(init?.body ?? "{}")) as {
+          method: string;
+          params: Array<{ to?: string; data?: string }>;
+        };
+        capturedRpcMethod = rpcReq.method;
+        capturedCallTo = String(rpcReq.params[0]?.to ?? "");
+        capturedCallData = String(rpcReq.params[0]?.data ?? "");
+        return new Response(JSON.stringify({ jsonrpc: "2.0", id: 1, result: "0x07" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    const saNonceHint = await fetchPendingNonceHintForQuote(env, saXferQ.quote_id, mockSmartRpc);
+    expect(capturedRpcMethod).toBe("eth_call");
+    expect(capturedCallTo.toLowerCase()).toBe("0x0000000071727de22e5e9d8baf0edac6f37da032");
+    expect(capturedCallData.startsWith("0x35567e1a")).toBe(true);
+    expect(saNonceHint).toBe(7);
+
+    // Malformed base64url in pairing challenge returns 400 INVALID_ENCODING (never 500!)
+    const badB64Pair = await workerFetch(env, "/v1/device/pair/challenge", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        pairing_nonce: "nonce_1234567890abcdef",
+        expires_at: Math.floor(Date.now() / 1000) + 120,
+        bootstrap_mac: "!!!not_base64url!!!",
+        device_id: "dev_bad_b64",
+        platform: "ios",
+        pocket_mode: "eoa",
+        pocket_address: "0x3333333333333333333333333333333333333333",
+        device_auth_pub_ed25519: "!!!bad!!!",
+        device_auth_pub_mldsa65: "abc",
+        device_kem_pub_x25519: "abc",
+        device_kem_pub_mlkem768: "abc",
+        pocket_pub_key: "",
+      }),
+    });
+    expect(badB64Pair.status).toBe(400);
+    expect(((await badB64Pair.json()) as { error: { code: string } }).error.code).toBe(
+      "INVALID_ENCODING"
+    );
   });
 
   it("encodes EOA exact-input swaps via SwapGuard.executeGuardedSwap (0x8eab9146) targeting SWAP_GUARD_ADDRESS (with allowanceTarget = 0x0 for ETH-in) and fails closed if unset", async () => {

@@ -42,6 +42,7 @@ export function clearPushTokenCachesForTest(): void {
 
 function pemToDerBytes(pem: string): Uint8Array {
   const b64 = pem
+    .replace(/\\n/g, "\n")
     .replace(/-----BEGIN [A-Z0-9 ]+-----/g, "")
     .replace(/-----END [A-Z0-9 ]+-----/g, "")
     .replace(/\s+/g, "");
@@ -144,10 +145,16 @@ export async function mintFcmAccessToken(
       grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
       assertion,
     }).toString(),
+    redirect: "manual",
     signal: AbortSignal.timeout(5000),
   });
 
+  if (resp.status >= 300 && resp.status < 400) {
+    await resp.body?.cancel().catch(() => undefined);
+    throw new Error(`FCM OAuth token endpoint redirected unexpectedly (${resp.status})`);
+  }
   if (!resp.ok) {
+    await resp.body?.cancel().catch(() => undefined);
     throw new Error(`FCM OAuth token exchange failed with status ${resp.status}`);
   }
   const data = (await resp.json()) as { access_token?: string; expires_in?: number };
@@ -228,8 +235,16 @@ export async function dispatchGenericApprovalPush(
         "content-type": "application/json",
       },
       body: JSON.stringify(buildApnsGenericPayload()),
+      redirect: "manual",
       signal: AbortSignal.timeout(5000),
     });
+
+    // Always drain/cancel push response body so Cloudflare Workers never leaks connections
+    await resp.body?.cancel().catch(() => undefined);
+
+    if (resp.status >= 300 && resp.status < 400) {
+      return { attempted: true, delivered: false, provider: "apns", status: resp.status, reason: `apns_redirect_${resp.status}` };
+    }
 
     return {
       attempted: true,
@@ -261,8 +276,16 @@ export async function dispatchGenericApprovalPush(
         "content-type": "application/json",
       },
       body: JSON.stringify(buildFcmGenericPayload(target.push_token)),
+      redirect: "manual",
       signal: AbortSignal.timeout(5000),
     });
+
+    // Always drain/cancel push response body so Cloudflare Workers never leaks connections
+    await resp.body?.cancel().catch(() => undefined);
+
+    if (resp.status >= 300 && resp.status < 400) {
+      return { attempted: true, delivered: false, provider: "fcm", status: resp.status, reason: `fcm_redirect_${resp.status}` };
+    }
 
     return {
       attempted: true,

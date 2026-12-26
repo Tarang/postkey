@@ -180,7 +180,11 @@ export class McpAppBridge {
       return;
     }
 
-    if ("id" in data && (typeof data["id"] === "number" || typeof data["id"] === "string")) {
+    if (
+      !("method" in data) &&
+      "id" in data &&
+      (typeof data["id"] === "number" || typeof data["id"] === "string")
+    ) {
       const resp = data as unknown as JsonRpcResponse;
       const numericId = typeof resp.id === "number" ? resp.id : Number(resp.id);
       const pending = this.pending.get(numericId);
@@ -198,10 +202,23 @@ export class McpAppBridge {
     if (typeof data["method"] === "string") {
       const method = data["method"];
       const params = (data["params"] ?? {}) as Record<string, unknown>;
+      // Acknowledge host-to-app JSON-RPC requests (e.g. ping / ui/resource-teardown) cleanly
+      if ("id" in data && (typeof data["id"] === "number" || typeof data["id"] === "string")) {
+        if (this.targetWindow) {
+          this.targetWindow.postMessage({ jsonrpc: "2.0", id: data["id"], result: {} }, "*");
+        }
+        if (method === "ui/resource-teardown") {
+          this.destroy();
+        }
+        return;
+      }
       if (method === "ui/notifications/tool-result") {
-        const payload = params as unknown as ToolResultPayload;
+        const inner =
+          params["result"] && typeof params["result"] === "object"
+            ? (params["result"] as ToolResultPayload)
+            : (params as unknown as ToolResultPayload);
         for (const fn of this.toolResultListeners) {
-          fn(payload);
+          fn(inner);
         }
       } else if (method === "ui/notifications/host-context-changed") {
         const ctx = params as HostContext;

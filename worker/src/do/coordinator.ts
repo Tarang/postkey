@@ -197,6 +197,17 @@ function parseJsonBody<T>(raw: string): T {
   }
 }
 
+function decodeBase64UrlStrict(raw: string, fieldName: string): Uint8Array {
+  if (!raw || !/^[A-Za-z0-9_-]+$/.test(raw)) {
+    throw new PostkeyError(400, "INVALID_ENCODING", `Malformed base64url in ${fieldName}`);
+  }
+  try {
+    return base64UrlToBytes(raw);
+  } catch {
+    throw new PostkeyError(400, "INVALID_ENCODING", `Malformed base64url in ${fieldName}`);
+  }
+}
+
 export class WalletCoordinatorDO extends DurableObject<Env> {
   private readonly sql: SqlStorage;
 
@@ -674,8 +685,14 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
   private getCoordinatorSummary(): Record<string, unknown> {
     const st = this.getCoordinatorStateRow();
     const pocket = this.getPrimaryPocket();
+    const activeDeviceRow = this.sql
+      .exec<{ cnt: number }>("SELECT COUNT(*) AS cnt FROM devices WHERE status = 'active'")
+      .toArray()[0];
+    const activeDeviceCount = activeDeviceRow?.cnt ?? 0;
     return {
       worker_id: this.env.WORKER_ID,
+      paired: activeDeviceCount > 0,
+      active_device_count: activeDeviceCount,
       frozen: st.frozen === 1,
       freeze_reason: st.freeze_reason,
       freeze_updated_at: st.freeze_updated_at,
@@ -751,11 +768,14 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     }
 
     const pocketAddress = normalizeEvmAddress(String(body["pocket_address"] ?? ""));
-    const edPub = base64UrlToBytes(String(body["device_auth_pub_ed25519"] ?? ""));
-    const dsaPub = base64UrlToBytes(String(body["device_auth_pub_mldsa65"] ?? ""));
-    const xPub = base64UrlToBytes(String(body["device_kem_pub_x25519"] ?? ""));
-    const kemPub = base64UrlToBytes(String(body["device_kem_pub_mlkem768"] ?? ""));
-    const pocketPubKey = base64UrlToBytes(String(body["pocket_pub_key"] ?? ""));
+    const edPub = decodeBase64UrlStrict(String(body["device_auth_pub_ed25519"] ?? ""), "device_auth_pub_ed25519");
+    const dsaPub = decodeBase64UrlStrict(String(body["device_auth_pub_mldsa65"] ?? ""), "device_auth_pub_mldsa65");
+    const xPub = decodeBase64UrlStrict(String(body["device_kem_pub_x25519"] ?? ""), "device_kem_pub_x25519");
+    const kemPub = decodeBase64UrlStrict(String(body["device_kem_pub_mlkem768"] ?? ""), "device_kem_pub_mlkem768");
+    const rawPocketPub = String(body["pocket_pub_key"] ?? "");
+    const pocketPubKey = rawPocketPub
+      ? decodeBase64UrlStrict(rawPocketPub, "pocket_pub_key")
+      : new Uint8Array(0);
 
     if (
       edPub.length !== ED25519_PUB_LEN ||
@@ -850,7 +870,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         recovery_delay: recoveryDelay,
         account_salt: accountSalt,
       },
-      base64UrlToBytes(bootstrapMacB64)
+      decodeBase64UrlStrict(bootstrapMacB64, "bootstrap_mac")
     );
     if (!macOk) {
       throw new PostkeyError(401, "INVALID_BOOTSTRAP_MAC", "Pairing bootstrap MAC verification failed");
@@ -1000,7 +1020,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         worker_challenge_nonce: challenge.worker_challenge_nonce,
         worker_id: this.env.WORKER_ID,
       },
-      base64UrlToBytes(deviceAuthSigB64),
+      decodeBase64UrlStrict(deviceAuthSigB64, "device_auth_signature"),
       {
         ed25519PublicKey: base64UrlToBytes(challenge.device_auth_pub_ed25519),
         mldsa65PublicKey: base64UrlToBytes(challenge.device_auth_pub_mldsa65),
@@ -1026,7 +1046,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
           : undefined,
       account_salt: challenge.account_salt ?? undefined,
     });
-    const popSigBytes = base64UrlToBytes(walletPopSigB64);
+    const popSigBytes = decodeBase64UrlStrict(walletPopSigB64, "wallet_pop_signature");
 
     if (challenge.pocket_mode === "eoa") {
       if (walletPopScheme !== "secp256k1_eip191") {
@@ -1424,8 +1444,14 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
 
   private getOAuthClient(clientId: string): Record<string, unknown> {
     const row = this.sql
-      .exec<{ client_id: string; client_name: string; redirect_uris_json: string; source: string }>(
-        "SELECT client_id, client_name, redirect_uris_json, source FROM oauth_clients WHERE client_id = ?",
+      .exec<{
+        client_id: string;
+        client_name: string;
+        redirect_uris_json: string;
+        source: string;
+        created_at: number;
+      }>(
+        "SELECT client_id, client_name, redirect_uris_json, source, created_at FROM oauth_clients WHERE client_id = ?",
         clientId
       )
       .toArray()[0];
@@ -1436,6 +1462,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       client_name: row.client_name,
       redirect_uris: JSON.parse(row.redirect_uris_json) as string[],
       source: row.source,
+      created_at: row.created_at,
     };
   }
 
@@ -1453,8 +1480,8 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     const codeChallengeMethod = String(body["code_challenge_method"] ?? "");
     const stateParam = typeof body["state"] === "string" ? body["state"] : null;
 
-    if (codeChallengeMethod !== "S256" || codeChallenge.length < 43) {
-      throw new PostkeyError(400, "INVALID_PKCE", "PKCE S256 code_challenge is mandatory");
+    if (codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
+      throw new PostkeyError(400, "INVALID_PKCE", "PKCE S256 code_challenge must be 43..128 base64url characters");
     }
 
     const now = nowSec();
@@ -1534,6 +1561,9 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       const row = this.sql
         .exec<{
           consent_id: string;
+          client_name: string;
+          scopes_json: string;
+          verification_code: string;
           status: string;
           redirect_uri: string;
           state_param: string | null;
@@ -1542,8 +1572,8 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
           code_picked_up: number;
           expires_at: number;
         }>(
-          `SELECT consent_id, status, redirect_uri, state_param, poll_secret_hash,
-                  auth_code_pickup, code_picked_up, expires_at
+          `SELECT consent_id, client_name, scopes_json, verification_code, status, redirect_uri,
+                  state_param, poll_secret_hash, auth_code_pickup, code_picked_up, expires_at
            FROM oauth_consents WHERE consent_id = ?`,
           consentId
         )
@@ -1569,6 +1599,9 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         return {
           consent_id: row.consent_id,
           status: "PENDING",
+          client_name: row.client_name,
+          scopes: JSON.parse(row.scopes_json) as AgentScope[],
+          verification_code: row.verification_code,
           redirect_uri: row.redirect_uri,
           state: row.state_param,
         };
@@ -2085,13 +2118,18 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       .toArray()[0];
     if (!row) return { found: false };
     const pocket = this.sql
-      .exec<{ pocket_address: string }>(
-        "SELECT pocket_address FROM pockets WHERE pocket_id = ?",
+      .exec<{ pocket_address: string; pocket_mode: PocketMode }>(
+        "SELECT pocket_address, pocket_mode FROM pockets WHERE pocket_id = ?",
         row.pocket_id
       )
       .toArray()[0];
     if (!pocket) return { found: false };
-    return { found: true, chain_id: row.chain_id, pocket_address: pocket.pocket_address };
+    return {
+      found: true,
+      chain_id: row.chain_id,
+      pocket_address: pocket.pocket_address,
+      pocket_mode: pocket.pocket_mode,
+    };
   }
 
   // ============================================================================
@@ -3437,8 +3475,8 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     const deviceId = String(body["device_id"] ?? "");
     const xPubB64 = String(body["device_kem_pub_x25519"] ?? "");
     const kemPubB64 = String(body["device_kem_pub_mlkem768"] ?? "");
-    const xPub = base64UrlToBytes(xPubB64);
-    const kemPub = base64UrlToBytes(kemPubB64);
+    const xPub = decodeBase64UrlStrict(xPubB64, "device_kem_pub_x25519");
+    const kemPub = decodeBase64UrlStrict(kemPubB64, "device_kem_pub_mlkem768");
 
     if (xPub.length !== X25519_PUB_LEN || kemPub.length !== MLKEM768_PUB_LEN) {
       throw new PostkeyError(400, "INVALID_KEY_LENGTH", "Invalid X-Wing KEM public key lengths");

@@ -476,16 +476,26 @@ export async function fetchPendingNonceHintForQuote(
       found: boolean;
       chain_id?: number;
       pocket_address?: string;
+      pocket_mode?: "eoa" | "smart_account";
     };
     if (!meta.found || !meta.chain_id || !meta.pocket_address) return 0;
     const chain = resolveChain(meta.chain_id);
-    const nonce = await rpcClient.getTransactionCount(
-      getRpcUrlForChain(env, chain),
-      meta.pocket_address
-    );
+    const rpcUrl = getRpcUrlForChain(env, chain);
+    const nonce =
+      meta.pocket_mode === "smart_account"
+        ? await rpcClient.getEntryPointV07Nonce(rpcUrl, meta.pocket_address)
+        : await rpcClient.getTransactionCount(rpcUrl, meta.pocket_address);
     return Number(nonce);
   } catch {
     return 0;
+  }
+}
+
+function safeDecodePathParam(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    throw new PostkeyError(400, "INVALID_REQUEST", "Malformed URL percent-encoding in path");
   }
 }
 
@@ -526,7 +536,6 @@ export async function handleAgentRoutes(request: Request, env: Env): Promise<Res
   if (method === "POST" && (path === "/v1/ws/ticket" || path === "/v1/ws-ticket")) {
     const rawBody = new Uint8Array(await request.arrayBuffer());
     const bodyText = new TextDecoder().decode(rawBody);
-    const body = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {};
 
     let ticketReq: Record<string, unknown>;
     if (request.headers.has("x-postkey-device-id")) {
@@ -541,6 +550,18 @@ export async function handleAgentRoutes(request: Request, env: Env): Promise<Res
       const auth = await authenticateAgentRequest(request, env, "approval:read");
       if (auth.muted) {
         throw new PostkeyError(403, "AGENT_MUTED", "Muted agents cannot open WebSocket connections");
+      }
+      let body: Record<string, unknown> = {};
+      if (bodyText.trim().length > 0) {
+        try {
+          const parsed = JSON.parse(bodyText);
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            throw new Error("Expected JSON object");
+          }
+          body = parsed as Record<string, unknown>;
+        } catch {
+          throw new PostkeyError(400, "INVALID_JSON", "Malformed JSON request body");
+        }
       }
       ticketReq = {
         principal_type: "agent",
@@ -582,8 +603,10 @@ export async function handleAgentRoutes(request: Request, env: Env): Promise<Res
   const inspectMatch = path.match(/^\/v1\/inspect\/([^/]+)\/([^/]+)$/);
   if (method === "GET" && inspectMatch) {
     await authenticateAgentRequest(request, env, "inspect:read");
+    const chainParam = safeDecodePathParam(inspectMatch[1]!);
+    const targetParam = safeDecodePathParam(inspectMatch[2]!);
     const state = await getCoordinatorLocalState(env);
-    const result = await inspectTarget(env, decodeURIComponent(inspectMatch[1]!), decodeURIComponent(inspectMatch[2]!), {
+    const result = await inspectTarget(env, chainParam, targetParam, {
       pocketAddress: state.pocket?.pocket_address,
       externalVaultAddress: state.external_vault_address ?? undefined,
       addressBook: state.address_book,

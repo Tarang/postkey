@@ -1,3 +1,4 @@
+import { ENTRYPOINT_V07_ADDRESS } from "../crypto/evm-tx.js";
 import { getChainById, type ChainConfig } from "../registry.js";
 import type { Env } from "../types.js";
 
@@ -79,10 +80,16 @@ export class EvmRpcClient {
         method,
         params,
       }),
+      redirect: "manual",
       signal: AbortSignal.timeout(this.timeoutMs),
     });
 
+    if (resp.status >= 300 && resp.status < 400) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw new Error(`RPC ${method} redirected unexpectedly (${resp.status})`);
+    }
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => undefined);
       throw new Error(`RPC ${method} HTTP ${resp.status}`);
     }
     const payload = (await resp.json()) as {
@@ -118,6 +125,26 @@ export class EvmRpcClient {
   public async getTransactionCount(rpcUrl: string, address: string): Promise<bigint> {
     const hex = await this.call<string>(rpcUrl, "eth_getTransactionCount", [address, "pending"]);
     return BigInt(hex || "0x0");
+  }
+
+  /**
+   * Queries ERC-4337 EntryPoint v0.7 `getNonce(address sender, uint192 key)` (selector `0x35567e1a`).
+   */
+  public async getEntryPointV07Nonce(
+    rpcUrl: string,
+    sender: string,
+    entryPoint = ENTRYPOINT_V07_ADDRESS,
+    key = 0n
+  ): Promise<bigint> {
+    const paddedSender = sender.toLowerCase().replace(/^0x/, "").padStart(64, "0");
+    const paddedKey = key.toString(16).padStart(64, "0");
+    const data = `0x35567e1a${paddedSender}${paddedKey}`;
+    const hex = await this.call<string>(rpcUrl, "eth_call", [
+      { to: entryPoint, data },
+      "latest",
+    ]);
+    if (!hex || hex === "0x") return 0n;
+    return BigInt(hex);
   }
 
   public async getCode(rpcUrl: string, address: string): Promise<string> {

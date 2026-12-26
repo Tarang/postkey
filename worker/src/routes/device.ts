@@ -113,12 +113,18 @@ export async function handleDeviceRoutes(request: Request, env: Env): Promise<Re
   // POST /v1/device/agents/:clientId/mute
   const muteMatch = path.match(/^\/v1\/device\/agents\/([^/]+)\/mute$/);
   if (method === "POST" && muteMatch) {
+    let clientId: string;
+    try {
+      clientId = decodeURIComponent(muteMatch[1]!);
+    } catch {
+      throw new PostkeyError(400, "INVALID_REQUEST", "Malformed URL percent-encoding in client_id");
+    }
     return stub.fetch("http://do/internal/device/mute", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         ...body,
-        client_id: decodeURIComponent(muteMatch[1]!),
+        client_id: clientId,
         device_id: device.device_id,
       }),
     });

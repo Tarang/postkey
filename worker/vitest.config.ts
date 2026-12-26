@@ -14,7 +14,7 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.toml" },
       miniflare: {
-        compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms"],
+        compatibilityFlags: ["nodejs_compat", "webcrypto_modern_algorithms", "fetch_redirect_error"],
         bindings: {
           WORKER_ID: testBootstrap.worker_id,
           WORKER_ED25519_PRIVATE_KEY: testBootstrap.secrets.WORKER_ED25519_PRIVATE_KEY,

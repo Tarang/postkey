@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { env as baseEnv, runInDurableObject } from "cloudflare:test";
 import { bytesToBase64Url, sha256, utf8ToBytes } from "../src/crypto/encoding.js";
-import { isSafeCimdUrl } from "../src/auth/oauth.js";
+import { handleOAuthAuthorize, isSafeCimdUrl } from "../src/auth/oauth.js";
 import { getCoordinatorStub } from "../src/do/coordinator.js";
-import { ALLOWED_AGENT_SCOPES, type Env } from "../src/types.js";
+import { ALLOWED_AGENT_SCOPES, PostkeyError, type Env } from "../src/types.js";
 import {
   createTestDevice,
   createTestWorkerEnv,
@@ -19,9 +19,25 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
 
     const prmResp = await workerFetch(env, "/.well-known/oauth-protected-resource");
     expect(prmResp.status).toBe(200);
-    const prm = (await prmResp.json()) as { scopes_supported: string[]; resource: string };
+    expect(prmResp.headers.get("access-control-allow-origin")).toBe("*");
+    const prm = (await prmResp.json()) as {
+      scopes_supported: string[];
+      resource: string;
+      resource_documentation: string;
+    };
     expect(prm.scopes_supported).toEqual([...ALLOWED_AGENT_SCOPES]);
     expect(prm.resource).toBe("https://postkey.test/mcp");
+    expect(prm.resource_documentation).toBe("https://github.com/Tarang/postkey");
+
+    // RFC 9728 path-scoped discovery (/.well-known/oauth-protected-resource/mcp) & openid-configuration alias
+    const prmScopedResp = await workerFetch(env, "/.well-known/oauth-protected-resource/mcp");
+    expect(prmScopedResp.status).toBe(200);
+    expect(prmScopedResp.headers.get("access-control-allow-origin")).toBe("*");
+    expect(((await prmScopedResp.json()) as { resource: string }).resource).toBe(
+      "https://postkey.test/mcp"
+    );
+    const oidcResp = await workerFetch(env, "/.well-known/openid-configuration");
+    expect(oidcResp.status).toBe(200);
 
     const asResp = await workerFetch(env, "/.well-known/oauth-authorization-server");
     expect(asResp.status).toBe(200);
@@ -525,5 +541,244 @@ describe("OAuth 2.1 + PKCE, Phone-Approved /authorize, Scopes, Synchronous Revoc
       expect(after?.status).toBe("EXPIRED");
       expect(after?.auth_code_pickup).toBeNull();
     });
+  });
+
+  it("uses redirect: 'manual' on CIMD fetch, fails closed on 3xx redirects, and handles unpaired/paired CIMD /oauth/authorize cleanly", async () => {
+    const { env, bootstrap } = createTestWorkerEnv(baseEnv as Env);
+    const cimdUrl = "https://grok-bot.example.com/.well-known/oauth-client.json";
+    const redirectUri = "https://grok-bot.example.com/oauth/callback";
+    const codeChallenge = bytesToBase64Url(sha256(utf8ToBytes("cimd_verifier_0123456789abcdefghijklmnopqrstuvwxyz")));
+
+    // 1. CIMD returning 302 redirect MUST use redirect: "manual" (never "error") and fail closed with 400 INVALID_CLIENT!
+    let capturedRedirect: string | undefined;
+    const redirectMockFetch: typeof fetch = async (_input, init) => {
+      capturedRedirect = init?.redirect;
+      return new Response(null, {
+        status: 302,
+        headers: { location: "http://169.254.169.254/latest/meta-data" },
+      });
+    };
+    const redirectReq = new Request(
+      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=portfolio:read&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256`
+    );
+    await expect(handleOAuthAuthorize(redirectReq, env, redirectMockFetch)).rejects.toThrow(
+      /must not redirect/i
+    );
+    expect(capturedRedirect).toBe("manual");
+
+    // 2. Valid CIMD document when UNPAIRED returns clean 412 HTML & JSON (zero 500 INTERNAL_ERROR!)
+    const validCimdFetch: typeof fetch = async (_input, init) => {
+      capturedRedirect = init?.redirect;
+      return new Response(
+        JSON.stringify({
+          client_id: cimdUrl,
+          client_name: "Grok Bot",
+          redirect_uris: [redirectUri],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    };
+    // Ensure fresh unpaired DO state (no active devices)
+    const stub = getCoordinatorStub(env);
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.sql.exec("DELETE FROM devices");
+      state.storage.sql.exec("DELETE FROM oauth_clients WHERE client_id = ?", cimdUrl);
+    });
+
+    const unpairedHtmlReq = new Request(
+      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256`,
+      { headers: { accept: "text/html" } }
+    );
+    const unpairedHtmlResp = await handleOAuthAuthorize(unpairedHtmlReq, env, validCimdFetch);
+    expect(capturedRedirect).toBe("manual");
+    expect(unpairedHtmlResp.status).toBe(412);
+    const unpairedHtml = await unpairedHtmlResp.text();
+    expect(unpairedHtml).toContain("Pair Your Postkey App First");
+    expect(unpairedHtml).toContain("Grok Bot");
+
+    const unpairedJsonReq = new Request(
+      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256`,
+      { headers: { accept: "application/json" } }
+    );
+    try {
+      await handleOAuthAuthorize(unpairedJsonReq, env, validCimdFetch);
+      expect.unreachable("Expected 412 NO_PAIRED_DEVICE");
+    } catch (err) {
+      expect(err).toBeInstanceOf(PostkeyError);
+      expect((err as PostkeyError).status).toBe(412);
+      expect((err as PostkeyError).code).toBe("NO_PAIRED_DEVICE");
+    }
+
+    // 3. Once paired, CIMD /oauth/authorize (even with omitted scope!) returns 202 PENDING_PHONE_APPROVAL
+    const device = createTestDevice("eoa");
+    await pairTestDevice(env, bootstrap, device);
+
+    const pairedReq = new Request(
+      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256&state=grok_state`,
+      { headers: { accept: "application/json" } }
+    );
+    const pairedResp = await handleOAuthAuthorize(pairedReq, env, validCimdFetch);
+    expect(pairedResp.status).toBe(202);
+    const pairedBody = (await pairedResp.json()) as {
+      status: string;
+      consent_id: string;
+      poll_secret: string;
+      client_name: string;
+      scopes: string[];
+    };
+    expect(pairedBody.status).toBe("PENDING_PHONE_APPROVAL");
+    expect(pairedBody.client_name).toBe("Grok Bot");
+    expect(pairedBody.scopes).toEqual([...ALLOWED_AGENT_SCOPES]);
+
+    // Browser HTML poll while PENDING returns auto-refreshing HTML (never raw JSON trap!)
+    const browserPollResp = await workerFetch(
+      env,
+      `/oauth/authorize/poll?consent_id=${encodeURIComponent(pairedBody.consent_id)}`,
+      {
+        headers: {
+          accept: "text/html,application/xhtml+xml",
+          cookie: `postkey_consent_poll=${encodeURIComponent(pairedBody.poll_secret)}`,
+        },
+      }
+    );
+    expect(browserPollResp.status).toBe(200);
+    expect(browserPollResp.headers.get("content-type")).toContain("text/html");
+    const browserPollHtml = await browserPollResp.text();
+    expect(browserPollHtml).toContain('http-equiv="refresh"');
+    expect(browserPollHtml).toContain("Approve Agent Access on Your Phone");
+    expect(browserPollHtml).toContain("Grok Bot");
+    expect(browserPollHtml).toContain("grok-bot.example.com");
+    expect(browserPollHtml).toMatch(/\d{2}-[A-Z]+-[A-Z]+/);
+
+    // Approve on phone -> browser poll redirects 302 with code -> exchange via Authorization: Basic client_id works!
+    await signedDeviceFetch(
+      env,
+      device,
+      "POST",
+      `/v1/device/oauth/consents/${pairedBody.consent_id}/decision`,
+      { decision: "approve" }
+    );
+    const redirectPoll = await workerFetch(
+      env,
+      `/oauth/authorize/poll?consent_id=${encodeURIComponent(pairedBody.consent_id)}`,
+      {
+        headers: {
+          accept: "text/html",
+          cookie: `postkey_consent_poll=${encodeURIComponent(pairedBody.poll_secret)}`,
+        },
+      }
+    );
+    expect(redirectPoll.status).toBe(302);
+    const loc = new URL(redirectPoll.headers.get("location")!);
+    expect(loc.origin + loc.pathname).toBe(redirectUri);
+    expect(loc.searchParams.get("state")).toBe("grok_state");
+    const issuedCode = loc.searchParams.get("code")!;
+    expect(issuedCode).toMatch(/^pkc_/);
+
+    // Exchange code passing client_id via Authorization: Basic (standard OAuth client_secret_basic)
+    const basicCreds = btoa(`${encodeURIComponent(cimdUrl)}:`);
+    const basicTokenResp = await workerFetch(env, "/oauth/token", {
+      method: "POST",
+      headers: {
+        authorization: `Basic ${basicCreds}`,
+        "content-type": "application/x-www-form-urlencoded",
+      },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        code: issuedCode,
+        code_verifier: "cimd_verifier_0123456789abcdefghijklmnopqrstuvwxyz",
+        redirect_uri: redirectUri,
+      }).toString(),
+    });
+    expect(basicTokenResp.status).toBe(200);
+    const basicTokens = (await basicTokenResp.json()) as { access_token: string; refresh_token: string };
+    expect(basicTokens.access_token).toMatch(/^pka_/);
+    expect(basicTokens.refresh_token).toMatch(/^pkr_/);
+
+    // Refreshing browser poll AFTER consent is CONSUMED renders clean 200 HTML (never raw 409 JSON!)
+    const postConsumeBrowserPoll = await workerFetch(
+      env,
+      `/oauth/authorize/poll?consent_id=${encodeURIComponent(pairedBody.consent_id)}`,
+      {
+        headers: {
+          accept: "text/html",
+          cookie: `postkey_consent_poll=${encodeURIComponent(pairedBody.poll_secret)}`,
+        },
+      }
+    );
+    expect(postConsumeBrowserPoll.status).toBe(200);
+    expect(postConsumeBrowserPoll.headers.get("content-type")).toContain("text/html");
+    expect(await postConsumeBrowserPoll.text()).toContain("Authorization Already Completed");
+
+    // 4. RFC 6749 §5.2 OAuth error JSON format on /oauth/token (string `error` + `error_description`, HTTP 400!)
+    const badRefreshResp = await workerFetch(env, "/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: "pkr_nonexistent_token_000000000000000000",
+        client_id: cimdUrl,
+      }).toString(),
+    });
+    expect(badRefreshResp.status).toBe(400);
+    const badRefreshJson = (await badRefreshResp.json()) as {
+      error: unknown;
+      error_description: string;
+    };
+    expect(badRefreshJson.error).toBe("invalid_grant");
+    expect(typeof badRefreshJson.error_description).toBe("string");
+
+    // 5. CIMD cache refreshes when provider rotates redirect_uri, and streaming 16 KB cap rejects oversized bodies!
+    const rotatedRedirect = "https://grok-bot.example.com/oauth/v2/callback";
+    const rotatedCimdFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          client_id: cimdUrl,
+          client_name: "Grok Bot v2",
+          redirect_uris: [redirectUri, rotatedRedirect],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } }
+      );
+    const rotatedReq = new Request(
+      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent(rotatedRedirect)}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256`,
+      { headers: { accept: "application/json" } }
+    );
+    const rotatedResp = await handleOAuthAuthorize(rotatedReq, env, rotatedCimdFetch);
+    expect(rotatedResp.status).toBe(202);
+    expect(((await rotatedResp.json()) as { client_name: string }).client_name).toBe("Grok Bot v2");
+
+    const hugeCimdUrl = "https://huge-client.example.com/.well-known/oauth-client.json";
+    const hugeCimdFetch: typeof fetch = async () =>
+      new Response("A".repeat(20_000), { status: 200, headers: { "content-type": "application/json" } });
+    const hugeReq = new Request(
+      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(hugeCimdUrl)}&redirect_uri=${encodeURIComponent("https://huge-client.example.com/cb")}&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256`
+    );
+    await expect(handleOAuthAuthorize(hugeReq, env, hugeCimdFetch)).rejects.toThrow(/16 KB/i);
+
+    // 6. Invalid PKCE characters (non-base64url) & malformed JSON / percent-encoding return 400/401 (never 500!)
+    const badPkceCharReq = new Request(
+      `https://postkey.test/oauth/authorize?response_type=code&client_id=${encodeURIComponent(cimdUrl)}&redirect_uri=${encodeURIComponent(redirectUri)}&code_challenge=${encodeURIComponent("invalid+challenge/with=chars!".repeat(2))}&code_challenge_method=S256`
+    );
+    await expect(handleOAuthAuthorize(badPkceCharReq, env, validCimdFetch)).rejects.toThrow(/base64url/i);
+
+    const badCookiePoll = await workerFetch(
+      env,
+      `/oauth/authorize/poll?consent_id=${encodeURIComponent(pairedBody.consent_id)}`,
+      { headers: { cookie: "postkey_consent_poll=%E0%A4%A" } }
+    );
+    expect(badCookiePoll.status).toBe(401);
+
+    const { token } = await mintStaticToken(env, device);
+    const badWsTicketJson = await workerFetch(env, "/v1/ws/ticket", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: "{not-valid-json",
+    });
+    expect(badWsTicketJson.status).toBe(400);
+
+    const badPercentInspect = await workerFetch(env, "/v1/inspect/%ZZ/0x3333333333333333333333333333333333333333", {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(badPercentInspect.status).toBe(400);
   });
 });

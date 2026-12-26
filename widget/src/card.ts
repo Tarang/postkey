@@ -203,6 +203,10 @@ export class PostkeyApprovalCardController {
       return;
     }
     this.render();
+    // If host delivered tool-result BEFORE ui/initialize resolved, start polling now!
+    if (this.data && !TERMINAL_STATES.has(this.data.state) && this.pollTimer === null) {
+      this.schedulePoll(this.computeNextPollMs(this.data));
+    }
   }
 
   public destroy(): void {

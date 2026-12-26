@@ -20,6 +20,24 @@ import {
 
 export const MCP_PROTOCOL_VERSION = "2026-07-28";
 
+export const SUPPORTED_MCP_PROTOCOL_VERSIONS = [
+  "2026-07-28",
+  "2025-11-25",
+  "2025-06-18",
+  "2025-03-26",
+  "2024-11-05",
+] as const;
+
+function negotiateProtocolVersion(requested?: string | null): string {
+  if (
+    typeof requested === "string" &&
+    (SUPPORTED_MCP_PROTOCOL_VERSIONS as readonly string[]).includes(requested)
+  ) {
+    return requested;
+  }
+  return MCP_PROTOCOL_VERSION;
+}
+
 interface JsonRpcRequest {
   jsonrpc: "2.0";
   id?: string | number | null;
@@ -227,7 +245,11 @@ export const MCP_RESOURCES = [
   },
 ] as const;
 
-function rpcResult(id: string | number | null | undefined, result: unknown): Response {
+function rpcResult(
+  id: string | number | null | undefined,
+  result: unknown,
+  protocolVersion = MCP_PROTOCOL_VERSION
+): Response {
   return new Response(
     JSON.stringify({
       jsonrpc: "2.0",
@@ -239,7 +261,7 @@ function rpcResult(id: string | number | null | undefined, result: unknown): Res
       headers: {
         "content-type": "application/json; charset=utf-8",
         "cache-control": "no-store",
-        "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+        "mcp-protocol-version": protocolVersion,
       },
     }
   );
@@ -250,7 +272,8 @@ function rpcError(
   code: number,
   message: string,
   data?: unknown,
-  httpStatus = 200
+  httpStatus = 200,
+  protocolVersion = MCP_PROTOCOL_VERSION
 ): Response {
   return new Response(
     JSON.stringify({
@@ -267,7 +290,7 @@ function rpcError(
       headers: {
         "content-type": "application/json; charset=utf-8",
         "cache-control": "no-store",
-        "mcp-protocol-version": MCP_PROTOCOL_VERSION,
+        "mcp-protocol-version": protocolVersion,
       },
     }
   );
@@ -292,103 +315,267 @@ export async function handleMcpRequest(request: Request, env: Env): Promise<Resp
       status: 405,
       headers: {
         "content-type": "application/json; charset=utf-8",
-        allow: "POST, OPTIONS",
+        allow: "POST, DELETE, OPTIONS",
       },
     });
   }
 
+  if (request.method === "DELETE") {
+    // Stateless MCP server: acknowledge client session teardown cleanly
+    return new Response(null, { status: 204 });
+  }
+
   if (request.method !== "POST") {
-    return new Response(null, { status: 405, headers: { allow: "POST, OPTIONS" } });
+    return new Response(null, { status: 405, headers: { allow: "POST, DELETE, OPTIONS" } });
   }
 
   // Authenticate Bearer synchronously against DO on EVERY MCP call!
   const auth = await authenticateAgentRequest(request, env);
+  const headerProtocolVersion = negotiateProtocolVersion(
+    request.headers.get("mcp-protocol-version")
+  );
 
-  let rpc: JsonRpcRequest;
+  let parsedBody: unknown;
   try {
-    rpc = (await request.json()) as JsonRpcRequest;
+    parsedBody = await request.json();
   } catch {
-    return rpcError(null, -32700, "Parse error: invalid JSON");
+    return rpcError(null, -32700, "Parse error: invalid JSON", undefined, 200, headerProtocolVersion);
   }
 
-  if (!rpc || rpc.jsonrpc !== "2.0" || typeof rpc.method !== "string") {
-    return rpcError(rpc?.id ?? null, -32600, "Invalid JSON-RPC 2.0 request");
-  }
-
-  // Notifications have no id -> return 202 Accepted per MCP Streamable HTTP spec
-  if (rpc.method.startsWith("notifications/") && rpc.id === undefined) {
-    return new Response(null, {
-      status: 202,
-      headers: { "mcp-protocol-version": MCP_PROTOCOL_VERSION },
+  // Handle JSON-RPC 2.0 batch arrays (used by MCP 2025-03-26 Streamable HTTP clients)
+  if (Array.isArray(parsedBody)) {
+    if (parsedBody.length === 0 || parsedBody.length > 20) {
+      return rpcError(
+        null,
+        -32600,
+        "Invalid JSON-RPC 2.0 batch (must contain 1..20 items)",
+        undefined,
+        200,
+        headerProtocolVersion
+      );
+    }
+    const responses: Record<string, unknown>[] = [];
+    let batchProtocolVersion = headerProtocolVersion;
+    for (const item of parsedBody) {
+      const outcome = await dispatchSingleMcpMessage(item, auth, headerProtocolVersion, request, env);
+      if (outcome.kind === "response") {
+        responses.push(outcome.payload);
+        batchProtocolVersion = outcome.protocolVersion;
+      }
+    }
+    if (responses.length === 0) {
+      return new Response(null, {
+        status: 202,
+        headers: { "mcp-protocol-version": batchProtocolVersion },
+      });
+    }
+    return new Response(JSON.stringify(responses), {
+      status: 200,
+      headers: {
+        "content-type": "application/json; charset=utf-8",
+        "cache-control": "no-store",
+        "mcp-protocol-version": batchProtocolVersion,
+      },
     });
   }
 
+  const outcome = await dispatchSingleMcpMessage(
+    parsedBody,
+    auth,
+    headerProtocolVersion,
+    request,
+    env
+  );
+  if (outcome.kind === "notification") {
+    return new Response(null, {
+      status: 202,
+      headers: { "mcp-protocol-version": outcome.protocolVersion },
+    });
+  }
+  return new Response(JSON.stringify(outcome.payload), {
+    status: 200,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      "mcp-protocol-version": outcome.protocolVersion,
+    },
+  });
+}
+
+type McpDispatchOutcome =
+  | { kind: "notification"; protocolVersion: string }
+  | { kind: "response"; payload: Record<string, unknown>; protocolVersion: string };
+
+async function dispatchSingleMcpMessage(
+  raw: unknown,
+  auth: Awaited<ReturnType<typeof authenticateAgentRequest>>,
+  headerProtocolVersion: string,
+  request: Request,
+  env: Env
+): Promise<McpDispatchOutcome> {
+  const rpc = raw as Partial<JsonRpcRequest> | null;
+  if (!rpc || typeof rpc !== "object" || rpc.jsonrpc !== "2.0" || typeof rpc.method !== "string") {
+    return {
+      kind: "response",
+      protocolVersion: headerProtocolVersion,
+      payload: {
+        jsonrpc: "2.0",
+        id: rpc && typeof rpc === "object" && "id" in rpc ? (rpc.id ?? null) : null,
+        error: { code: -32600, message: "Invalid JSON-RPC 2.0 request" },
+      },
+    };
+  }
+
+  const hasId = Object.prototype.hasOwnProperty.call(rpc, "id") && rpc.id !== undefined;
+  // Any JSON-RPC 2.0 request omitting `id` (or notifications/* with null/omitted id) is a notification -> 202 empty body
+  if (!hasId || (rpc.method.startsWith("notifications/") && rpc.id === null)) {
+    return { kind: "notification", protocolVersion: headerProtocolVersion };
+  }
+
+  const params =
+    rpc.params && typeof rpc.params === "object" && !Array.isArray(rpc.params)
+      ? rpc.params
+      : {};
+
   switch (rpc.method) {
     case "initialize": {
-      return rpcResult(rpc.id, {
-        protocolVersion: MCP_PROTOCOL_VERSION,
-        capabilities: {
-          tools: { listChanged: false },
-          resources: { subscribe: false, listChanged: false },
+      const requestedVersion =
+        typeof params["protocolVersion"] === "string"
+          ? params["protocolVersion"]
+          : request.headers.get("mcp-protocol-version");
+      const negotiated = negotiateProtocolVersion(requestedVersion);
+      return {
+        kind: "response",
+        protocolVersion: negotiated,
+        payload: {
+          jsonrpc: "2.0",
+          id: rpc.id ?? null,
+          result: {
+            protocolVersion: negotiated,
+            capabilities: {
+              tools: { listChanged: false },
+              resources: { subscribe: false, listChanged: false },
+            },
+            serverInfo: {
+              name: "postkey-wallet-gateway",
+              version: "0.1.0",
+            },
+          },
         },
-        serverInfo: {
-          name: "postkey-wallet-gateway",
-          version: "0.1.0",
-        },
-      });
+      };
     }
 
     case "ping": {
-      return rpcResult(rpc.id, {});
+      return {
+        kind: "response",
+        protocolVersion: headerProtocolVersion,
+        payload: { jsonrpc: "2.0", id: rpc.id ?? null, result: {} },
+      };
     }
 
     case "tools/list": {
-      return rpcResult(rpc.id, { tools: MCP_TOOLS });
+      return {
+        kind: "response",
+        protocolVersion: headerProtocolVersion,
+        payload: { jsonrpc: "2.0", id: rpc.id ?? null, result: { tools: MCP_TOOLS } },
+      };
     }
 
     case "resources/list": {
-      return rpcResult(rpc.id, { resources: MCP_RESOURCES });
+      return {
+        kind: "response",
+        protocolVersion: headerProtocolVersion,
+        payload: { jsonrpc: "2.0", id: rpc.id ?? null, result: { resources: MCP_RESOURCES } },
+      };
     }
 
     case "resources/read": {
-      const uri = String(rpc.params?.["uri"] ?? "");
+      const uri = String(params["uri"] ?? "");
       if (uri !== WIDGET_URI) {
-        return rpcError(rpc.id, -32602, `Unknown resource URI: ${uri}`);
-      }
-      return rpcResult(rpc.id, {
-        contents: [
-          {
-            uri: WIDGET_URI,
-            mimeType: WIDGET_MIME_TYPE,
-            text: WIDGET_HTML,
-            _meta: {
-              ui: {
-                csp: WIDGET_META_CSP,
-              },
-            },
+        return {
+          kind: "response",
+          protocolVersion: headerProtocolVersion,
+          payload: {
+            jsonrpc: "2.0",
+            id: rpc.id ?? null,
+            error: { code: -32602, message: `Unknown resource URI: ${uri}` },
           },
-        ],
-      });
+        };
+      }
+      return {
+        kind: "response",
+        protocolVersion: headerProtocolVersion,
+        payload: {
+          jsonrpc: "2.0",
+          id: rpc.id ?? null,
+          result: {
+            contents: [
+              {
+                uri: WIDGET_URI,
+                mimeType: WIDGET_MIME_TYPE,
+                text: WIDGET_HTML,
+                _meta: {
+                  ui: {
+                    csp: WIDGET_META_CSP,
+                  },
+                },
+              },
+            ],
+          },
+        },
+      };
     }
 
     case "tools/call": {
-      const toolName = String(rpc.params?.["name"] ?? "");
-      const args = (rpc.params?.["arguments"] ?? {}) as Record<string, unknown>;
+      const toolName = String(params["name"] ?? "");
+      const rawArgs = params["arguments"];
+      const args =
+        rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)
+          ? (rawArgs as Record<string, unknown>)
+          : {};
 
       try {
         const result = await executeMcpTool(toolName, args, auth, env);
-        return rpcResult(rpc.id, result);
+        return {
+          kind: "response",
+          protocolVersion: headerProtocolVersion,
+          payload: { jsonrpc: "2.0", id: rpc.id ?? null, result },
+        };
       } catch (err) {
         if (err instanceof PostkeyError) {
-          return rpcResult(rpc.id, toolErrorResult(err.code, err.message));
+          return {
+            kind: "response",
+            protocolVersion: headerProtocolVersion,
+            payload: {
+              jsonrpc: "2.0",
+              id: rpc.id ?? null,
+              result: toolErrorResult(err.code, err.message),
+            },
+          };
         }
         const msg = err instanceof Error ? err.message : "Tool execution failed";
-        return rpcResult(rpc.id, toolErrorResult("INTERNAL_ERROR", msg));
+        return {
+          kind: "response",
+          protocolVersion: headerProtocolVersion,
+          payload: {
+            jsonrpc: "2.0",
+            id: rpc.id ?? null,
+            result: toolErrorResult("INTERNAL_ERROR", msg),
+          },
+        };
       }
     }
 
     default:
-      return rpcError(rpc.id, -32601, `Method not found: ${rpc.method}`);
+      return {
+        kind: "response",
+        protocolVersion: headerProtocolVersion,
+        payload: {
+          jsonrpc: "2.0",
+          id: rpc.id ?? null,
+          error: { code: -32601, message: `Method not found: ${rpc.method}` },
+        },
+      };
   }
 }
 

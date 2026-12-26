@@ -198,10 +198,20 @@ export async function fetchZeroXExactInputQuote(
         "0x-version": "v2",
         accept: "application/json",
       },
+      redirect: "manual",
       signal: AbortSignal.timeout(5000),
     });
 
+    if (resp.status >= 300 && resp.status < 400) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw new PostkeyError(
+        502,
+        "QUOTE_PROVIDER_ERROR",
+        `0x v2 swap quote redirected unexpectedly (${resp.status})`
+      );
+    }
     if (!resp.ok) {
+      await resp.body?.cancel().catch(() => undefined);
       throw new PostkeyError(
         502,
         "QUOTE_PROVIDER_ERROR",

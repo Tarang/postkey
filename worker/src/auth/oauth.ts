@@ -73,7 +73,7 @@ export function handleProtectedResourceMetadata(request: Request): Response {
     authorization_servers: [origin],
     bearer_methods_supported: ["header"],
     scopes_supported: [...ALLOWED_AGENT_SCOPES],
-    resource_documentation: "https://github.com/postkey/postkey",
+    resource_documentation: "https://github.com/Tarang/postkey",
   });
 }
 
@@ -153,10 +153,62 @@ export async function handleOAuthRegister(request: Request, env: Env): Promise<R
   return resp;
 }
 
+const CIMD_MAX_BYTES = 16_384;
+const CIMD_CACHE_TTL_SEC = 3600;
+const PKCE_S256_CHALLENGE_RE = /^[A-Za-z0-9_-]{43,128}$/;
+
+async function readResponseTextWithLimit(resp: Response, maxBytes: number): Promise<string> {
+  const clHeader = resp.headers.get("content-length");
+  if (clHeader !== null && Number.isFinite(Number(clHeader)) && Number(clHeader) > maxBytes) {
+    try {
+      await resp.body?.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+    throw new PostkeyError(400, "INVALID_CLIENT", "CIMD metadata document exceeds 16 KB limit");
+  }
+
+  if (!resp.body) {
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    if (buf.byteLength > maxBytes) {
+      throw new PostkeyError(400, "INVALID_CLIENT", "CIMD metadata document exceeds 16 KB limit");
+    }
+    return new TextDecoder().decode(buf);
+  }
+
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new PostkeyError(400, "INVALID_CLIENT", "CIMD metadata document exceeds 16 KB limit");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    combined.set(c, offset);
+    offset += c.byteLength;
+  }
+  return new TextDecoder().decode(combined);
+}
+
 async function resolveOAuthClient(
   env: Env,
   clientId: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  requestedRedirectUri?: string
 ): Promise<{ client_id: string; client_name: string; redirect_uris: string[] }> {
   const stub = getCoordinatorStub(env);
 
@@ -169,8 +221,17 @@ async function resolveOAuthClient(
     client_id?: string;
     client_name?: string;
     redirect_uris?: string[];
+    source?: string;
+    created_at?: number;
   };
-  if (existing.found && existing.client_id && existing.redirect_uris) {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const cimdNeedsRefresh =
+    existing.source === "cimd" &&
+    (nowSec - (existing.created_at ?? 0) > CIMD_CACHE_TTL_SEC ||
+      (Boolean(requestedRedirectUri) &&
+        !existing.redirect_uris?.includes(requestedRedirectUri!)));
+
+  if (existing.found && existing.client_id && existing.redirect_uris && !cimdNeedsRefresh) {
     return {
       client_id: existing.client_id,
       client_name: existing.client_name ?? existing.client_id,
@@ -188,24 +249,46 @@ async function resolveOAuthClient(
       );
     }
 
-    const resp = await fetchImpl(clientId, {
-      method: "GET",
-      headers: { accept: "application/json" },
-      redirect: "error", // Never follow redirects to internal hosts!
-      signal: AbortSignal.timeout(3000),
-    });
+    let resp: Response;
+    try {
+      resp = await fetchImpl(clientId, {
+        method: "GET",
+        headers: { accept: "application/json" },
+        redirect: "manual", // Never follow redirects; explicitly reject 3xx below (no fetch_redirect_error dependency!)
+        signal: AbortSignal.timeout(3000),
+      });
+    } catch {
+      throw new PostkeyError(
+        400,
+        "INVALID_CLIENT",
+        "CIMD metadata fetch failed or timed out"
+      );
+    }
+    if (resp.status >= 300 && resp.status < 400) {
+      throw new PostkeyError(
+        400,
+        "INVALID_CLIENT",
+        `CIMD metadata URL must not redirect (received HTTP ${resp.status})`
+      );
+    }
     if (!resp.ok) {
       throw new PostkeyError(400, "INVALID_CLIENT", `CIMD metadata fetch failed (${resp.status})`);
     }
-    const text = await resp.text();
-    if (text.length > 16_384) {
-      throw new PostkeyError(400, "INVALID_CLIENT", "CIMD metadata document exceeds 16 KB limit");
-    }
-    const doc = JSON.parse(text) as {
+    const text = await readResponseTextWithLimit(resp, CIMD_MAX_BYTES);
+    let doc: {
       client_id?: string;
       client_name?: string;
       redirect_uris?: unknown;
     };
+    try {
+      doc = JSON.parse(text) as {
+        client_id?: string;
+        client_name?: string;
+        redirect_uris?: unknown;
+      };
+    } catch {
+      throw new PostkeyError(400, "INVALID_CLIENT", "CIMD metadata document is not valid JSON");
+    }
     if (doc.client_id !== clientId) {
       throw new PostkeyError(400, "INVALID_CLIENT", "CIMD document client_id mismatch");
     }
@@ -274,12 +357,17 @@ export async function handleOAuthAuthorize(
   if (!clientId || !redirectUri) {
     throw new PostkeyError(400, "INVALID_REQUEST", "client_id and redirect_uri are required");
   }
-  if (codeChallengeMethod !== "S256" || codeChallenge.length < 43) {
-    throw new PostkeyError(400, "INVALID_PKCE", "PKCE S256 code_challenge is mandatory");
+  if (codeChallengeMethod !== "S256" || !PKCE_S256_CHALLENGE_RE.test(codeChallenge)) {
+    throw new PostkeyError(400, "INVALID_PKCE", "PKCE S256 code_challenge must be 43..128 base64url characters");
   }
 
-  const scopes = validateAndNormalizeScopes(scopeRaw);
-  const client = await resolveOAuthClient(env, clientId, fetchImpl);
+  // Default to the 6 safe read+propose scopes if an OAuth MCP client omits `scope`;
+  // explicit unknown/forbidden scopes remain strictly rejected by validateAndNormalizeScopes.
+  const scopes =
+    scopeRaw.trim().length > 0
+      ? validateAndNormalizeScopes(scopeRaw)
+      : [...ALLOWED_AGENT_SCOPES];
+  const client = await resolveOAuthClient(env, clientId, fetchImpl, redirectUri);
   if (!client.redirect_uris.includes(redirectUri)) {
     throw new PostkeyError(
       400,
@@ -289,6 +377,51 @@ export async function handleOAuthAuthorize(
   }
 
   const stub = getCoordinatorStub(env);
+  const accept = request.headers.get("accept") ?? "";
+  const esc = (s: string) =>
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+  // Verify at least one active paired phone exists before creating a pending consent
+  const stateResp = await stub.fetch("http://do/internal/state");
+  if (stateResp.ok) {
+    const coordState = (await stateResp.json()) as { paired?: boolean; pocket?: unknown };
+    if (coordState.paired === false) {
+      if (accept.includes("application/json")) {
+        throw new PostkeyError(
+          412,
+          "NO_PAIRED_DEVICE",
+          "No Postkey mobile device is paired yet. Open the Postkey app on your phone and pair this server first, then reconnect your AI agent."
+        );
+      }
+      const unpairedHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Postkey — Pair Your Phone First</title>
+<style>body{font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#111} .box{border:1px solid #ddd;border-radius:12px;padding:20px} .muted{color:#555;font-size:14px}</style>
+</head>
+<body>
+<div class="box">
+  <h2>Pair Your Postkey App First</h2>
+  <p>No phone is paired with this Postkey server yet, so <strong>${esc(client.client_name)}</strong> cannot be approved yet.</p>
+  <p class="muted">1. Open the <strong>Postkey</strong> app on your phone and create or restore your wallet.<br>
+  2. Pair this server using your pairing QR code.<br>
+  3. Retry connecting <strong>${esc(client.client_name)}</strong> to approve access on your phone.</p>
+</div>
+</body>
+</html>`;
+      return new Response(unpairedHtml, {
+        status: 412,
+        headers: {
+          "content-type": "text/html; charset=utf-8",
+          "cache-control": "no-store",
+        },
+      });
+    }
+  }
+
   const createResp = await stub.fetch("http://do/internal/oauth/consents", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -315,7 +448,6 @@ export async function handleOAuthAuthorize(
 
   const pollCookie = `postkey_consent_poll=${encodeURIComponent(consent.poll_secret)}; HttpOnly; Secure; SameSite=Lax; Path=/oauth/authorize/poll; Max-Age=${consent.expires_in}`;
 
-  const accept = request.headers.get("accept") ?? "";
   if (accept.includes("application/json")) {
     return new Response(
       JSON.stringify({
@@ -340,40 +472,60 @@ export async function handleOAuthAuthorize(
     );
   }
 
-  // Safe HTML waiting page — zero auto-approve buttons, zero inline secrets, waits strictly for phone approval!
-  const esc = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'">
-<title>Postkey — Approve Agent Access on Your Phone</title>
-<style>body{font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#111} .box{border:1px solid #ddd;border-radius:12px;padding:20px} .code{font-family:monospace;font-size:20px;font-weight:700;padding:10px;background:#f5f5f5;border-radius:8px;display:inline-block} ul{padding-left:20px}</style>
-</head>
-<body>
-<div class="box">
-  <h2>Approve Agent Access on Your Phone</h2>
-  <p>Open the <strong>Postkey</strong> mobile app on your paired phone to review and approve or deny this OAuth authorization request.</p>
-  <p><strong>Client:</strong> ${esc(client.client_name)}<br>
-     <strong>Redirect host:</strong> ${esc(new URL(redirectUri).host)}</p>
-  <p><strong>Requested scopes:</strong></p>
-  <ul>${scopes.map((s) => `<li><code>${esc(s)}</code></li>`).join("")}</ul>
-  <p><strong>Request code:</strong> <span class="code">${esc(consent.verification_code)}</span></p>
-  <p><a href="/oauth/authorize/poll?consent_id=${encodeURIComponent(consent.consent_id)}">Check phone approval status &amp; continue</a></p>
-</div>
-</body>
-</html>`;
+  // Safe HTML waiting page — zero inline JS (strict CSP), auto-refreshes to /oauth/authorize/poll every 3s via <meta refresh>
+  const html = renderPendingConsentHtml({
+    consentId: consent.consent_id,
+    clientName: client.client_name,
+    redirectHost: new URL(redirectUri).host,
+    scopes,
+    verificationCode: consent.verification_code,
+  });
 
   return new Response(html, {
-    status: 202,
+    status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "set-cookie": pollCookie,
     },
   });
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function renderPendingConsentHtml(params: {
+  consentId: string;
+  clientName: string;
+  redirectHost: string;
+  scopes: string[];
+  verificationCode: string;
+}): string {
+  const pollPath = `/oauth/authorize/poll?consent_id=${encodeURIComponent(params.consentId)}`;
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="3;url=${escapeHtml(pollPath)}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'">
+<title>Postkey — Approve Agent Access on Your Phone</title>
+<style>body{font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#111} .box{border:1px solid #ddd;border-radius:12px;padding:20px} .code{font-family:monospace;font-size:20px;font-weight:700;padding:10px;background:#f5f5f5;border-radius:8px;display:inline-block} ul{padding-left:20px} .btn{display:inline-block;margin-top:8px;padding:10px 16px;background:#111;color:#fff;text-decoration:none;border-radius:8px;font-weight:600}</style>
+</head>
+<body>
+<div class="box">
+  <h2>Approve Agent Access on Your Phone</h2>
+  <p>Open the <strong>Postkey</strong> mobile app on your paired phone to review and approve or deny this OAuth authorization request. This page checks automatically every 3 seconds.</p>
+  <p><strong>Client:</strong> ${escapeHtml(params.clientName)}<br>
+     <strong>Redirect host:</strong> ${escapeHtml(params.redirectHost)}</p>
+  <p><strong>Requested scopes:</strong></p>
+  <ul>${params.scopes.map((s) => `<li><code>${escapeHtml(s)}</code></li>`).join("")}</ul>
+  <p><strong>Request code:</strong> <span class="code">${escapeHtml(params.verificationCode)}</span></p>
+  <p><a class="btn" href="${escapeHtml(pollPath)}">Check phone approval status &amp; continue</a></p>
+</div>
+</body>
+</html>`;
 }
 
 function extractPollSecret(request: Request): string {
@@ -383,7 +535,11 @@ function extractPollSecret(request: Request): string {
   for (const part of cookieHeader.split(";")) {
     const [k, ...rest] = part.trim().split("=");
     if (k === "postkey_consent_poll" && rest.length > 0) {
-      return decodeURIComponent(rest.join("="));
+      try {
+        return decodeURIComponent(rest.join("="));
+      } catch {
+        return "";
+      }
     }
   }
   return "";
@@ -425,12 +581,44 @@ export async function handleOAuthAuthorizePoll(request: Request, env: Env): Prom
     consent_id: string;
     status: string;
     code?: string;
+    client_name?: string;
+    scopes?: string[];
+    verification_code?: string;
     redirect_uri: string;
     state: string | null;
   };
 
   if (claim.status === "PENDING") {
-    return json({ consent_id: consentId, status: "PENDING" }, 202);
+    if ((request.headers.get("accept") ?? "").includes("application/json")) {
+      return json(
+        {
+          consent_id: consentId,
+          status: "PENDING",
+          ...(claim.verification_code ? { verification_code: claim.verification_code } : {}),
+        },
+        202
+      );
+    }
+    let redirectHost = "";
+    try {
+      redirectHost = new URL(claim.redirect_uri).host;
+    } catch {
+      redirectHost = claim.redirect_uri;
+    }
+    const waitingHtml = renderPendingConsentHtml({
+      consentId,
+      clientName: claim.client_name ?? "Connected Agent",
+      redirectHost,
+      scopes: claim.scopes ?? [],
+      verificationCode: claim.verification_code ?? "—",
+    });
+    return new Response(waitingHtml, {
+      status: 200,
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+      },
+    });
   }
   if (claim.status === "DENIED" || claim.status === "EXPIRED") {
     const redirect = new URL(claim.redirect_uri);
@@ -457,55 +645,160 @@ export async function handleOAuthAuthorizePoll(request: Request, env: Env): Prom
     return Response.redirect(redirect.toString(), 302);
   }
 
-  return json({ consent_id: consentId, status: claim.status }, 409);
+  if ((request.headers.get("accept") ?? "").includes("application/json")) {
+    return json({ consent_id: consentId, status: claim.status }, 409);
+  }
+  const doneHtml = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
+<title>Postkey — Authorization Complete</title>
+<style>body{font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#111} .box{border:1px solid #ddd;border-radius:12px;padding:20px}</style>
+</head>
+<body>
+<div class="box">
+  <h2>Authorization Already Completed</h2>
+  <p>This authorization request has already been finalized (<code>${escapeHtml(claim.status)}</code>). You can close this tab and return to your AI app.</p>
+</div>
+</body>
+</html>`;
+  return new Response(doneHtml, {
+    status: 200,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+    },
+  });
+}
+
+function extractBasicAuthClientId(request: Request): string {
+  const auth = request.headers.get("authorization") ?? "";
+  const m = auth.match(/^Basic\s+([A-Za-z0-9+/=]+)$/i);
+  if (!m || !m[1]) return "";
+  try {
+    const decoded = atob(m[1]);
+    const sep = decoded.indexOf(":");
+    const raw = sep >= 0 ? decoded.slice(0, sep) : decoded;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  } catch {
+    return "";
+  }
+}
+
+function oauthTokenError(
+  error:
+    | "invalid_request"
+    | "invalid_client"
+    | "invalid_grant"
+    | "unauthorized_client"
+    | "unsupported_grant_type"
+    | "invalid_scope"
+    | "access_denied",
+  description: string,
+  status = 400
+): Response {
+  return json({ error, error_description: description }, status);
+}
+
+async function normalizeTokenEndpointResponse(resp: Response): Promise<Response> {
+  if (resp.ok) return resp;
+  try {
+    const raw = (await resp.json()) as {
+      error?: string | { code?: string; message?: string };
+      error_description?: string;
+    };
+    if (typeof raw.error === "string") {
+      return json(raw, resp.status);
+    }
+    const code = (raw.error?.code ?? "").toUpperCase();
+    const msg = raw.error?.message ?? "OAuth token request failed";
+    switch (code) {
+      case "INVALID_GRANT":
+        return oauthTokenError("invalid_grant", msg, 400);
+      case "INVALID_CLIENT":
+        return oauthTokenError("invalid_client", msg, 401);
+      case "UNSUPPORTED_GRANT_TYPE":
+        return oauthTokenError("unsupported_grant_type", msg, 400);
+      case "INVALID_SCOPE":
+        return oauthTokenError("invalid_scope", msg, 400);
+      case "WALLET_FROZEN":
+        return oauthTokenError("access_denied", msg, 403);
+      default:
+        return oauthTokenError("invalid_request", msg, 400);
+    }
+  } catch {
+    return oauthTokenError("invalid_request", "OAuth token request failed", 400);
+  }
 }
 
 export async function handleOAuthToken(request: Request, env: Env): Promise<Response> {
   const contentType = request.headers.get("content-type") ?? "";
   let params: Record<string, string> = {};
   if (contentType.includes("application/json")) {
-    params = (await request.json()) as Record<string, string>;
+    try {
+      const parsed = (await request.json()) as Record<string, unknown>;
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === "string") params[k] = v;
+        }
+      }
+    } catch {
+      return oauthTokenError("invalid_request", "Malformed JSON body on /oauth/token", 400);
+    }
   } else {
     const sp = new URLSearchParams(await request.text());
     for (const [k, v] of sp.entries()) params[k] = v;
   }
 
+  const clientId = params["client_id"] || extractBasicAuthClientId(request);
   const grantType = params["grant_type"] ?? "";
   const stub = getCoordinatorStub(env);
 
   if (grantType === "authorization_code") {
-    return stub.fetch("http://do/internal/oauth/token/exchange-code", {
+    const resp = await stub.fetch("http://do/internal/oauth/token/exchange-code", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         code: params["code"] ?? "",
         code_verifier: params["code_verifier"] ?? "",
-        client_id: params["client_id"] ?? "",
+        client_id: clientId,
         redirect_uri: params["redirect_uri"] ?? "",
       }),
     });
+    return normalizeTokenEndpointResponse(resp);
   }
 
   if (grantType === "refresh_token") {
-    return stub.fetch("http://do/internal/oauth/token/refresh", {
+    const resp = await stub.fetch("http://do/internal/oauth/token/refresh", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
         refresh_token: params["refresh_token"] ?? "",
-        client_id: params["client_id"] ?? "",
+        client_id: clientId,
       }),
     });
+    return normalizeTokenEndpointResponse(resp);
   }
 
-  throw new PostkeyError(400, "UNSUPPORTED_GRANT_TYPE", `Unsupported grant_type: ${grantType}`);
+  return oauthTokenError("unsupported_grant_type", `Unsupported grant_type: ${grantType}`, 400);
 }
 
 export async function handleOAuthRevoke(request: Request, env: Env): Promise<Response> {
   const contentType = request.headers.get("content-type") ?? "";
   let token = "";
   if (contentType.includes("application/json")) {
-    const body = (await request.json()) as { token?: string };
-    token = body.token ?? "";
+    try {
+      const body = (await request.json()) as { token?: string };
+      token = typeof body?.token === "string" ? body.token : "";
+    } catch {
+      throw new PostkeyError(400, "INVALID_REQUEST", "Malformed JSON body on /oauth/revoke");
+    }
   } else {
     const sp = new URLSearchParams(await request.text());
     token = sp.get("token") ?? "";

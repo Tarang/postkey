@@ -251,4 +251,30 @@ describe("PostkeyApprovalCardController runtime & SEP-1865 bridge", () => {
     expect(root.textContent).toContain("wallet_status");
     ctrl.destroy();
   });
+
+  it("starts polling cleanly even if host sends tool-result BEFORE ui/initialize resolves", async () => {
+    const root = dom.window.document.getElementById("app")!;
+    const bridge = new McpAppBridge(fakeParent);
+    const ctrl = new PostkeyApprovalCardController(root, bridge);
+    const startPromise = ctrl.start();
+
+    // Deliver tool-result BEFORE responding to ui/initialize!
+    replyFromHost({
+      jsonrpc: "2.0",
+      method: "ui/notifications/tool-result",
+      params: { structuredContent: SAMPLE_TRANSFER },
+    });
+
+    const initReq = postedMessages[0] as { id: number };
+    replyFromHost({ jsonrpc: "2.0", id: initReq.id, result: {} });
+    await startPromise;
+
+    postedMessages.length = 0;
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(postedMessages.length).toBe(1);
+    const pollReq = postedMessages[0] as { method: string; params: { name: string } };
+    expect(pollReq.method).toBe("tools/call");
+    expect(pollReq.params.name).toBe("ui_approval_status");
+    ctrl.destroy();
+  });
 });

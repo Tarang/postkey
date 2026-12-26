@@ -90,9 +90,13 @@ export async function inspectTarget(
       const resp = await fetchImpl(url, {
         method: "GET",
         headers,
+        redirect: "manual",
         signal: AbortSignal.timeout(3000),
       });
-      if (resp.ok) {
+      if (resp.status >= 300 && resp.status < 400) {
+        await resp.body?.cancel().catch(() => undefined);
+        warnings.push("INSPECT_PROVIDER_UNAVAILABLE");
+      } else if (resp.ok) {
         const json = (await resp.json()) as {
           result?: Record<string, string | undefined>;
         };
@@ -117,6 +121,8 @@ export async function inspectTarget(
             warnings.push("UNVERIFIED_CONTRACT");
           }
         }
+      } else {
+        await resp.body?.cancel().catch(() => undefined);
       }
     } catch {
       warnings.push("INSPECT_PROVIDER_UNAVAILABLE");

@@ -1,7 +1,7 @@
 name = "postkey-worker"
 main = "src/index.ts"
 compatibility_date = "2026-10-01"
-compatibility_flags = ["nodejs_compat", "webcrypto_modern_algorithms"]
+compatibility_flags = ["nodejs_compat", "webcrypto_modern_algorithms", "fetch_redirect_error"]
 
 [vars]
 WORKER_ID = "postkey-local-dev"
