@@ -10,8 +10,13 @@ struct AssetBalance: Identifiable, Sendable, Equatable {
 }
 
 struct NetworkBalance: Identifiable, Sendable, Equatable {
+    enum VerificationIssue: Error, Equatable, Sendable {
+        case invalidAddress, invalidProvider, wrongNetwork, unreachable
+    }
+
     let chain: SupportedChain
     let assets: [AssetBalance]
+    var verificationIssue: VerificationIssue? = nil
 
     var id: UInt64 { chain.id }
     var isUnavailable: Bool { assets.allSatisfy { $0.amount == nil } }
@@ -62,15 +67,28 @@ struct WalletBalanceService: Sendable {
         await read(Self.polygon, address, preferences)
     }
 
-    private func read(_ chain: SupportedChain, _ address: String, _ preferences: RpcPreferences) async -> NetworkBalance {
+    func ledgerBalances(for address: String, chain: SupportedChain, preferences: RpcPreferences) async -> NetworkBalance {
+        await read(chain, address, preferences, ledgerOnly: true)
+    }
+
+    private func read(_ chain: SupportedChain, _ address: String, _ preferences: RpcPreferences,
+                      ledgerOnly: Bool = false) async -> NetworkBalance {
         let assets = chain.id == Self.polygon.id ? Self.polygonAssets :
-            CanonicalTokenRegistry.bundledV1.assets.filter { $0.chainId == chain.chainId }
+            CanonicalTokenRegistry.bundledV1.assets.filter {
+                $0.chainId == chain.chainId && (!ledgerOnly || $0.symbol == "USDC" || $0.contractAddress == nil)
+            }
         var rows = assets.map { AssetBalance(asset: $0, amount: nil) }
         // Verify the endpoint before disclosing the address. Never silently
         // switch to another provider if a user's configured endpoint fails.
-        guard let holder = AddressFormatting.normalizeLowercase(address), holder.utf8.count == 42,
-              let url = await verifiedEndpoint(chain, preferences) else {
-            return NetworkBalance(chain: chain, assets: rows)
+        guard let holder = PublicAddressCheck.validated(address)?.lowercased() else {
+            return NetworkBalance(chain: chain, assets: rows, verificationIssue: .invalidAddress)
+        }
+        let url: URL
+        switch await verifiedEndpoint(chain, preferences) {
+        case .failure(let issue):
+            return NetworkBalance(chain: chain, assets: rows, verificationIssue: issue)
+        case .success(let verified):
+            url = verified
         }
 
         // The bundled registry bounds concurrency to at most four reads per chain.
@@ -86,7 +104,8 @@ struct WalletBalanceService: Sendable {
         return NetworkBalance(chain: chain, assets: rows)
     }
 
-    private func verifiedEndpoint(_ chain: SupportedChain, _ preferences: RpcPreferences) async -> URL? {
+    func verifiedEndpoint(_ chain: SupportedChain, _ preferences: RpcPreferences) async
+        -> Result<URL, NetworkBalance.VerificationIssue> {
         var candidates = [preferences.primaryRpc(for: chain)]
         // Only try a bundled secondary when the bundled primary is unreachable.
         // No address has been sent yet. A wrong chain ID always stops the lookup.
@@ -96,12 +115,12 @@ struct WalletBalanceService: Sendable {
         }
         for url in candidates {
             guard url.scheme?.lowercased() == "https", let host = url.host, !host.isEmpty,
-                  url.user == nil, url.password == nil, url.fragment == nil else { return nil }
+                  url.user == nil, url.password == nil, url.fragment == nil else { return .failure(.invalidProvider) }
             if let chainID = await rpc(url, method: "eth_chainId", params: []) {
-                return Self.quantity(chainID) == String(chain.chainId) ? url : nil
+                return Self.quantity(chainID) == String(chain.chainId) ? .success(url) : .failure(.wrongNetwork)
             }
         }
-        return nil
+        return .failure(.unreachable)
     }
 
     // URLSession reports an explicit "/" for an HTTPS origin with no path.
@@ -128,7 +147,7 @@ struct WalletBalanceService: Sendable {
         return atomic.map { WireEncoding.formatAtomicDecimal($0, decimals: asset.decimals) }
     }
 
-    private func rpc(_ url: URL, method: String, params: [Any]) async -> String? {
+    func rpc(_ url: URL, method: String, params: [Any]) async -> String? {
         let id = UUID().uuidString
         var request = URLRequest(url: url, timeoutInterval: 6)
         request.httpMethod = "POST"

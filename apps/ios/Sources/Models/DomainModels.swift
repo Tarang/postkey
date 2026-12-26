@@ -519,6 +519,10 @@ public struct PocketConfiguration: Codable, Sendable, Equatable {
     public let smartAccountFactoryAddress: String?
     /// Counterfactual CREATE2 salt hex (Option A).
     public let smartAccountSaltHex: String?
+    /// Only set for v2. Older accounts retain their original factory and signing flow.
+    public var ledgerChainID: UInt64? = nil
+    /// Identifies a fully written Standard vault. A missing value selects the original Keychain slots.
+    public var standardVaultID: UUID? = nil
     /// Mandatory verified backup gate before showing Receive / Deposit address.
     public var isBackupVerified: Bool
     public let createdAt: Date

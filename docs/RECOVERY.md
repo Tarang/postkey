@@ -1,5 +1,7 @@
 # Postkey Offline Recovery Guide
 
+> **Ledger-controlled v2 wallets** — Start with [Ledger controls](../ledger/README.md) for freeze and recovery. The smart-account instructions below describe the original v1 contract. A v2 owner change clears phone spending permission.
+
 Both Postkey Pocket modes are engineered so you can **independently recover 100% of your funds** even if both your phone AND your self-hosted Cloudflare Worker are permanently lost, destroyed, or offline.
 
 > [!IMPORTANT]

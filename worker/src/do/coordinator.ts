@@ -21,9 +21,9 @@ import {
   encodeSwapGuardExecuteGuardedSwap,
   encodeUnsignedEip1559Tx,
   EOA_MIN_SWAP_GAS,
+  ENTRYPOINT_V07_ADDRESS,
   MAX_RECOVERY_DELAY_SEC,
   NATIVE_ETH_SENTINEL,
-  requirePinnedFactoryAddress,
   requirePinnedSwapGuardAddress,
   resolveIntentExecutionCall,
   SMART_ACCOUNT_MIN_SWAP_CALL_GAS,
@@ -49,6 +49,12 @@ import {
   X25519_PUB_LEN,
 } from "../crypto/pq.js";
 import { EvmRpcClient, getRpcUrlForChain } from "../providers/rpc.js";
+import {
+  checkLedgerTransfer,
+  ledgerForTransfer,
+  smartFactoryVersion,
+  type LedgerPreflight,
+} from "../providers/ledger.js";
 import { fetchZeroXExactInputQuote } from "../providers/zerox.js";
 import { dispatchGenericApprovalPush } from "../push/dispatcher.js";
 import {
@@ -162,6 +168,7 @@ type PocketRow = {
 }
 
 interface QuoteExecutionDetails {
+  ledger?: LedgerPreflight;
   to: string;
   data: string;
   value: string;
@@ -549,7 +556,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     const row = this.sql
       .exec<ApprovalRow>("SELECT * FROM approvals WHERE approval_id = ?", approvalId)
       .toArray()[0];
-    if (!row || !row.tx_hash) return true;
+    if (!row || !row.tx_hash || this.isSmartPocket(row.pocket_id)) return true;
     if (
       row.state === "FINALIZED" ||
       row.state === "REVERTED" ||
@@ -722,6 +729,9 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
             pocket_id: pocket.pocket_id,
             pocket_address: pocket.pocket_address,
             pocket_mode: pocket.pocket_mode,
+            factory_address: pocket.factory_address,
+            pocket_pub_key: pocket.pocket_pub_key,
+            backup_owner: pocket.backup_owner,
           }
         : null,
     };
@@ -832,15 +842,11 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     }
 
     // Never accept caller-supplied untrusted init_code_hash — always derived server-side from pinned creationCode!
-    // Fail closed with 503 CONTRACTS_NOT_CONFIGURED if POSTKEY_ACCOUNT_FACTORY_ADDRESS is unset!
     if (pocketMode === "smart_account") {
-      const pinnedFactory = requirePinnedFactoryAddress(this.env);
-      if (!factoryAddress || factoryAddress !== pinnedFactory) {
-        throw new PostkeyError(
-          400,
-          "UNPINNED_FACTORY_ADDRESS",
-          `Smart Account factory_address must match pinned PostkeyAccountFactory (${pinnedFactory})`
-        );
+      const version = smartFactoryVersion(this.env, factoryAddress);
+      if (version === 2 && (backupOwner === "0x" + "0".repeat(40) || backupOwner === ENTRYPOINT_V07_ADDRESS ||
+          backupOwner === pocketAddress || !/^0x[0-9a-f]{64}$/.test(accountSalt ?? ""))) {
+        throw new PostkeyError(400, "INVALID_SMART_ACCOUNT_BINDING", "Check the Ledger recovery address and wallet salt.");
       }
       if (!backupOwner || !accountSalt) {
         throw new PostkeyError(
@@ -1093,10 +1099,9 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         throw new PostkeyError(401, "INVALID_WALLET_POP", "P-256 wallet proof-of-possession signature invalid");
       }
 
-      const pinnedFactory = requirePinnedFactoryAddress(this.env);
+      const accountVersion = smartFactoryVersion(this.env, challenge.factory_address);
       if (
         !challenge.factory_address ||
-        challenge.factory_address.toLowerCase() !== pinnedFactory ||
         !challenge.backup_owner ||
         !challenge.account_salt
       ) {
@@ -1117,7 +1122,8 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
 
       // Derive initCodeHash strictly SERVER-SIDE from canonical PostkeySmartAccount.creationCode!
       const derived = computeCanonicalSmartAccountAddress({
-        factoryAddress: pinnedFactory,
+        factoryAddress: challenge.factory_address,
+        accountVersion,
         pocketPubKey64: raw64,
         backupOwner: challenge.backup_owner,
         recoveryDelay: BigInt(challenge.recovery_delay ?? 0),
@@ -2143,8 +2149,8 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       .toArray()[0];
     if (!row) return { found: false };
     const pocket = this.sql
-      .exec<{ pocket_address: string; pocket_mode: PocketMode }>(
-        "SELECT pocket_address, pocket_mode FROM pockets WHERE pocket_id = ?",
+      .exec<Pick<PocketRow, "pocket_address" | "pocket_mode" | "factory_address">>(
+        "SELECT pocket_address, pocket_mode, factory_address FROM pockets WHERE pocket_id = ?",
         row.pocket_id
       )
       .toArray()[0];
@@ -2154,6 +2160,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       chain_id: row.chain_id,
       pocket_address: pocket.pocket_address,
       pocket_mode: pocket.pocket_mode,
+      factory_address: pocket.factory_address,
     };
   }
 
@@ -2204,10 +2211,18 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       }
 
       const quoteId = randomId("q");
-      const expiresAt = now + QUOTE_TTL_SEC;
       const intent = body["intent"] as SupportedIntent;
       const summary = body["summary"] as ApprovalSummary;
       const execution = body["execution"] as QuoteExecutionDetails;
+      if (body["pocket_id"] !== undefined && body["pocket_id"] !== pocket.pocket_id) {
+        throw new PostkeyError(409, "WALLET_CHANGED", "The connected wallet changed. Request a fresh quote.");
+      }
+      const ledger = ledgerForTransfer(this.env, pocket, intent.chain_id, summary.action);
+      if (ledger && (!execution.ledger || intent.kind !== "erc20_transfer" || execution.to !== ledger.usdc)) {
+        throw new PostkeyError(403, "LEDGER_USDC_ONLY", "Ledger payments require a verified USDC transfer.");
+      }
+      const expiresAt = Math.min(now + QUOTE_TTL_SEC, execution.ledger?.validUntil ?? Infinity);
+      if (expiresAt <= now) throw new PostkeyError(409, "LEDGER_POLICY_EXPIRED", "Renew the policy with your Ledger.");
       const intentJson = JSON.stringify(intent);
       const intentHash = bytesToHex(sha256(encodeDeterministicCbor(intent as unknown as CborValue)));
       const executionJson = JSON.stringify(execution);
@@ -2261,7 +2276,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         estimated_fee_usd: summary.estimated_fee_usd,
         max_total_fee_native_atomic: intent.max_total_fee_native_atomic,
         expires_at: expiresAt,
-        expires_in: QUOTE_TTL_SEC,
+        expires_in: expiresAt - now,
         warnings: summary.warnings,
         execution_payload_hash: executionPayloadHash,
       };
@@ -2467,9 +2482,14 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
           ? Math.max(chainNonceHint, highestReserved + 1)
           : chainNonceHint;
 
+      const snapshot = (JSON.parse(quote.execution_json) as QuoteExecutionDetails).ledger;
+      if (snapshot && (snapshot.nonce !== chainNonceHint || reservedNonce !== snapshot.nonce)) {
+        throw new PostkeyError(409, "LEDGER_NONCE_CHANGED",
+          "The Ledger wallet has changed or a payment is pending. Wait for confirmation and request a new quote.");
+      }
       const approvalId = randomId("a");
       const requestCode = generateRequestCode();
-      const approvalExpiresAt = now + APPROVAL_TTL_SEC;
+      const approvalExpiresAt = Math.min(now + APPROVAL_TTL_SEC, snapshot?.validUntil ?? Infinity);
       const intent = JSON.parse(quote.intent_json) as SupportedIntent;
       const assetId =
         intent.kind === "native_transfer"
@@ -2871,16 +2891,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
           : row.sealed_envelope_json
             ? JSON.parse(row.sealed_envelope_json)
             : null;
-      pendingApprovals.push({
-        ...this.formatPublicApproval(row, now),
-        sequence: row.sequence,
-        stated_reason: row.stated_reason,
-        client_id: row.client_id,
-        client_name: row.client_name,
-        intent: JSON.parse(row.intent_json),
-        reserved_nonce: row.reserved_nonce,
-        sealed_envelope: sealed,
-      });
+      pendingApprovals.push(this.formatDeviceApproval(row, now, sealed));
     }
 
     const consents = this.listPendingOAuthConsents()["consents"];
@@ -2919,16 +2930,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
         : row.sealed_envelope_json
           ? JSON.parse(row.sealed_envelope_json)
           : null;
-    return {
-      ...this.formatPublicApproval(row, now),
-      sequence: row.sequence,
-      stated_reason: row.stated_reason,
-      client_id: row.client_id,
-      client_name: row.client_name,
-      intent: JSON.parse(row.intent_json),
-      reserved_nonce: row.reserved_nonce,
-      sealed_envelope: sealed,
-    };
+    return this.formatDeviceApproval(row, now, sealed);
   }
 
   /**
@@ -2949,6 +2951,9 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     if (row.state !== "PENDING_APPROVAL") {
       throw new PostkeyError(409, "INVALID_STATE_TRANSITION", `Cannot requote approval in state ${row.state}`);
     }
+    if (row.expires_at <= now) {
+      throw new PostkeyError(410, "APPROVAL_EXPIRED", "This request expired. Ask for a new payment request.");
+    }
 
     const st = this.getCoordinatorStateRow();
     if (st.frozen === 1) {
@@ -2962,7 +2967,20 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       .toArray()[0]!;
     const chain = getChainById(row.chain_id)!;
     const rpc = new EvmRpcClient();
+    const ledger = ledgerForTransfer(this.env, pocket, row.chain_id, row.action);
     const fees = await rpc.estimateFees(getRpcUrlForChain(this.env, chain), row.chain_id);
+    if (ledger) {
+      if (!origExec.ledger || origIntent.kind !== "erc20_transfer") {
+        throw new PostkeyError(403, "LEDGER_USDC_ONLY", "Ledger payments require a verified USDC transfer.");
+      }
+      const current = await checkLedgerTransfer(this.env, rpc, pocket, ledger, {
+        contract: origExec.to, recipient: origIntent.recipient,
+        amount: BigInt(origIntent.amount_atomic), maxFeePerGas: fees.maxFeePerGas,
+      });
+      if (current.nonce !== row.reserved_nonce || current.policyVersion !== origExec.ledger.policyVersion) {
+        throw new PostkeyError(409, "LEDGER_NONCE_CHANGED", "The Ledger wallet changed. Request a new quote.");
+      }
+    }
 
     let updatedExec: QuoteExecutionDetails = {
       ...origExec,
@@ -3043,15 +3061,21 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     }
 
     const nextSeq = row.sequence + 1;
-    const newExpiresAt = now + APPROVAL_TTL_SEC;
+    const newExpiresAt = Math.min(now + APPROVAL_TTL_SEC, origExec.ledger?.validUntil ?? Infinity);
     let updatedRow!: ApprovalRow;
 
     this.ctx.storage.transactionSync(() => {
       const fresh = this.sql
         .exec<ApprovalRow>("SELECT * FROM approvals WHERE approval_id = ?", approvalId)
         .toArray()[0];
-      if (!fresh || fresh.state !== "PENDING_APPROVAL") {
+      if (!fresh || fresh.state !== "PENDING_APPROVAL" || fresh.sequence !== row.sequence) {
         throw new PostkeyError(409, "INVALID_STATE_TRANSITION", "Approval state changed concurrently");
+      }
+      if (fresh.expires_at <= nowSec()) {
+        throw new PostkeyError(410, "APPROVAL_EXPIRED", "This request expired while refreshing.");
+      }
+      if (this.getCoordinatorStateRow().frozen === 1) {
+        throw new PostkeyError(403, "WALLET_FROZEN", "The wallet was frozen while refreshing.");
       }
       this.sql.exec(
         `UPDATE approvals
@@ -3082,12 +3106,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     const sealed = await this.sealAndPersistApprovalEnvelope(updatedRow, requestingDevice);
     await this.scheduleNextAlarm();
 
-    return {
-      ...this.formatPublicApproval(updatedRow, now),
-      sequence: nextSeq,
-      intent: updatedIntent,
-      sealed_envelope: sealed,
-    };
+    return this.formatDeviceApproval(updatedRow, now, sealed);
   }
 
   /**
@@ -3216,15 +3235,19 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
           now,
           approvalId
         );
-        scheduleReconcile = true;
-        this.sql.exec(
-          `INSERT INTO outbox_jobs (job_id, job_type, payload_json, run_after, status, created_at)
-           VALUES (?, 'RECONCILE_TX', ?, ?, 'PENDING', ?)`,
-          randomId("job"),
-          JSON.stringify({ approval_id: approvalId }),
-          Date.now() + 4000,
-          now
-        );
+        // For smart accounts the phone reports a UserOperation hash, not a
+        // transaction hash. The phone reconciles it via its configured bundler.
+        if (!this.isSmartPocket(row.pocket_id)) {
+          scheduleReconcile = true;
+          this.sql.exec(
+            `INSERT INTO outbox_jobs (job_id, job_type, payload_json, run_after, status, created_at)
+             VALUES (?, 'RECONCILE_TX', ?, ?, 'PENDING', ?)`,
+            randomId("job"),
+            JSON.stringify({ approval_id: approvalId }),
+            Date.now() + 4000,
+            now
+          );
+        }
       }
 
       // Anti-fatigue: consecutive rejections -> exponential cooldown + auto-suspend client!
@@ -3876,9 +3899,33 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
     }
   }
 
+  /** The phone decodes inbox, single-item and refreshed quotes with the same wire model. */
+  private formatDeviceApproval(
+    row: ApprovalRow, now: number, sealed: SealedApprovalEnvelope | null,
+  ): Record<string, unknown> {
+    return {
+      ...this.formatPublicApproval(row, now),
+      sequence: row.sequence,
+      stated_reason: row.stated_reason,
+      client_id: row.client_id,
+      client_name: row.client_name,
+      intent: JSON.parse(row.intent_json),
+      reserved_nonce: row.reserved_nonce,
+      sealed_envelope: sealed,
+    };
+  }
+
+  private isSmartPocket(pocketId: string): boolean {
+    const pocket = this.sql.exec<{ pocket_mode: PocketMode }>(
+      "SELECT pocket_mode FROM pockets WHERE pocket_id = ?", pocketId
+    ).toArray()[0];
+    return pocket?.pocket_mode === "smart_account";
+  }
+
   private formatPublicApproval(row: ApprovalRow, now: number): Record<string, unknown> {
     const summary = JSON.parse(row.summary_json) as ApprovalSummary;
-    const explorerUrl = row.tx_hash ? buildExplorerUrl(row.chain_id, row.tx_hash) : undefined;
+    const isUserOp = row.tx_hash && this.isSmartPocket(row.pocket_id);
+    const explorerUrl = row.tx_hash && !isUserOp ? buildExplorerUrl(row.chain_id, row.tx_hash) : undefined;
     return {
       approval_id: row.approval_id,
       quote_id: row.quote_id,
@@ -3892,6 +3939,7 @@ export class WalletCoordinatorDO extends DurableObject<Env> {
       expires_in: Math.max(0, row.expires_at - now),
       poll_after_ms: computePollAfterMs(row.state),
       ...(row.tx_hash ? { tx_hash: row.tx_hash } : {}),
+      ...(isUserOp ? { user_op_hash: row.tx_hash } : {}),
       ...(explorerUrl ? { explorer_url: explorerUrl } : {}),
       ...(row.block_number !== null ? { block_number: row.block_number } : {}),
       ...(row.confirmations > 0 ? { confirmations: row.confirmations } : {}),

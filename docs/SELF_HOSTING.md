@@ -166,6 +166,8 @@ Polygon is read-only. Polygon USDT and USDT0 [share a contract](https://blog.usd
 
 ## 6. Deploying Stage 2 Smart Pocket Contracts (`contracts/`)
 
+For a new Ledger-controlled wallet with on-chain USDC spending limits, use the [v2 deployment guide](LEDGER_DEPLOYMENT.md). The instructions in this section are for existing v1 deployments.
+
 Canonical ERC-4337 v0.7 EntryPoint (Base, Arbitrum, Base Sepolia, Arbitrum Sepolia, Ethereum):
 `0x0000000071727De22E5E9d8BAf0edAc6f37da032`
 
@@ -186,3 +188,16 @@ forge create src/PostkeyAccountFactory.sol:PostkeyAccountFactory \
   --ledger
 ```
 Record the deployed `SwapGuard` and `PostkeyAccountFactory` addresses in your Worker and mobile app configuration, then verify both contracts on BaseScan / Arbiscan before funding.
+
+## Check the signed iPhone archive
+
+Use the source revision that produced the archive. Export the intended public `POSTKEY_HOST` and `POSTKEY_WORKER_FINGERPRINT` from the release configuration independently of the archived app. For a build with Ledger disabled, leave `POSTKEY_LEDGER_CHAIN_ID` and `POSTKEY_ACCOUNT_FACTORY_V2_ADDRESS` unset. For a configured Ledger build, use the values confirmed in the [factory verification step](LEDGER_DEPLOYMENT.md#4-verify-and-pin-the-release).
+
+Run the offline check on the build machine from the repository root with the expected bundle identifier and build number.
+
+```sh
+python3 scripts/check-ios-archive.py "$ARCHIVE_PATH" \
+  --bundle-id "$PRODUCT_BUNDLE_IDENTIFIER" --build "$CURRENT_PROJECT_VERSION"
+```
+
+This verifies the app signature integrity, public connection settings, absence of the simulator networking flags and both account artifacts. It does not contact the network, upload the build, establish App Store acceptance or confirm a hardware signing operation.

@@ -6,9 +6,18 @@ AI agents propose bounded actions (`transfer` or `swap`); a separately funded **
 
 ---
 
-## Security Posture & Honest Guarantees
+## Get started on iPhone
 
-Postkey makes **zero misleading security claims**. Full threat model: [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md).
+Open [the iPhone guide](docs/IPHONE.md) to connect Grok Bot, compare a Polygon address, set spending limits, and check a pending payment. The iPhone uses a Cloudflare Worker. You do not need a Mac app.
+
+**Ledger-controlled wallets** use separate v2 contracts. The recovery account creates a new wallet and sets the USDC amount per payment, the rolling 24-hour total and an expiry of up to 30 days. The phone signs individual payments. This feature requires a configured deployment. Existing wallets keep their addresses and permissions.
+
+- [Ledger controls and recovery](ledger/README.md)
+- [Deployment, local rehearsal and hardware checklist](docs/LEDGER_DEPLOYMENT.md)
+
+## Security model
+
+The original wallet designs are described below. See the full threat model in [`docs/SECURITY_MODEL.md`](docs/SECURITY_MODEL.md).
 
 | Layer | Actual v1 Guarantee | Non-Guarantee / Explicit Limit |
 | :--- | :--- | :--- |
@@ -109,13 +118,14 @@ pnpm --dir worker exec tsc --noEmit
 For full production deployment on Cloudflare Workers (`OAUTH_KV`, `WalletCoordinatorDO`, explicit `postkey-admin` bootstrap, APNs/FCM push setup), see [`docs/SELF_HOSTING.md`](docs/SELF_HOSTING.md).
 
 ### 4. Mobile Apps (iOS & Android)
-- **Generate FFI bindings:** `./scripts/build-mobile-bindings.sh`
+- **Generate FFI bindings:** On an Apple Silicon build machine, install both iOS Rust targets with `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`, then run `./scripts/build-mobile-bindings.sh` from the repository root.
 - **iOS (`apps/ios/`):**
   ```bash
   cd apps/ios
-  xcodegen generate
+  xcodegen generate --spec project.linked.yml
   open Postkey.xcodeproj
   ```
+  The linked project includes the signing core. The default project is used for syntax checks. After building the widget and installing Worker dependencies, run `node scripts/test-ios-worker.mjs <simulator-UDID>` from the repository root against a disposable iOS simulator. The test creates a temporary wallet, connects the Grok client fixture twice and checks Polygon balances through a local Worker with simulated network replies. See [signed archive checks](docs/SELF_HOSTING.md#check-the-signed-iphone-archive) before distributing a build.
 - **Android (`apps/android/`):**
   ```bash
   cd apps/android

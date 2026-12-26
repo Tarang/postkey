@@ -1,10 +1,29 @@
-# Postkey Security Model & Honest Guarantee Matrix
+# Postkey security model
 
-Postkey makes **zero misleading security claims**. Every layer has an explicit trust boundary, verified invariant, and documented limit.
+## What an iPhone approval allows
+
+Connecting Grok gives it the permissions shown on the phone. The QR code identifies a connection request. Compare the digits and check the selected wallet, app and return address before approving. An app with portfolio access can read the connected address and supported balances. A payment request still needs a separate phone signature. Neither Grok nor the Worker receives a spending key.
+
+| | Standard wallet | Ledger-controlled wallet (v2) |
+| --- | --- | --- |
+| Address | Existing account, with its own backup | New smart wallet on one configured chain. Funds and connections stay with the original wallet until you act. |
+| Signing | The iPhone unlocks the wrapped wallet secret for local signing. A restored copy of the wallet can also sign. | A device key separate from the Ledger signs each payment on the iPhone. The Ledger recovery account sets the permission and can withdraw funds itself. |
+| Limits | The app checks local spending history, amounts and fees. These settings cannot constrain another copy of the key. | The contract additionally enforces native USDC only, the amount per transfer, a rolling 24-hour total, expiration and a separate ETH fee budget. Phone payments start disabled. |
+| Lost phone | Follow [backup and recovery](RECOVERY.md). A local freeze only affects devices that observe it. | Use [Ledger controls](../ledger/README.md) to freeze and recover assets. Wait for confirmation on the network. Unfreezing alone leaves spending disabled. |
+
+The iPhone dollar limits depend on prices. Enable **Require USD estimates** to block a payment if either its value or its fee cannot be priced. Price estimates can change. The contract measures limits in token units and ETH, independently of those estimates.
+
+### Ledger authority and release conditions
+
+The recovery account has full withdrawal authority even during a freeze. Anyone with control of that account can change permissions or recover the wallet's assets. Verify the recovery address on the Ledger itself. Selecting an address in a browser wallet cannot establish where the key is stored. Never enter a Ledger backup phrase into Postkey. The phone and browser exchange public setup data only.
+
+Grants last at most 30 days. Changing the policy preserves the prior 24 hours of USDC spending and advances the EntryPoint nonce. A new grant refreshes a separate 0.03 ETH fee budget, capped at 0.01 ETH per operation. Validation reserves the full signed maximum, even if execution later fails. Actual network fees may be lower. An already included payment cannot be undone by revoking the grant.
+
+The Worker, app and Ledger controls require matching chain and factory settings. The [release checks](LEDGER_DEPLOYMENT.md) describe the local rehearsal and the remaining hardware and public network steps. Automated checks do not constitute an independent audit. The following v1 design describes the original accounts.
 
 ---
 
-## 1. Honest Guarantee Matrix
+## 1. Original account design (v1)
 
 | Layer | Actual v1 Guarantee | Non-Guarantee / Explicit Limit |
 | :--- | :--- | :--- |

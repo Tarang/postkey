@@ -4,6 +4,76 @@ import XCTest
 @testable import Postkey
 
 final class KeySeparationTests: XCTestCase {
+    @MainActor
+    func testRestoringLegacyVaultPublishesNewGenerationOnlyAfterAtomicWrite() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("wallet.json")
+        let policy = LocalPolicyStore(storageURL: file)
+        let store = SpySpendingKeyStore()
+        let app = AppContainer(coreBridge: DefaultPostkeyCoreBridge(), spendingStore: store,
+                               deviceKeyStore: InMemoryDeviceKeyStore(), policyStore: policy,
+                               nonceTracker: NonceTrackerStore(storageURL: directory.appendingPathComponent("nonces")))
+        let legacy = PocketConfiguration(
+            pocketMode: .standardEOA, pocketAddress: "0x" + String(repeating: "a", count: 40),
+            smartAccountP256PubKeyHex: nil, ledgerBackupOwnerAddress: nil,
+            smartAccountFactoryAddress: nil, smartAccountSaltHex: nil,
+            isBackupVerified: true, createdAt: Date(timeIntervalSince1970: 123)
+        )
+        policy.savePocketConfiguration(legacy)
+        XCTAssertNil(LocalPolicyStore(storageURL: file).pocketConfig?.standardVaultID)
+        let initialTag = SecureEnclaveSpendingKeyStore.standardSeTag
+        XCTAssertEqual(SecureEnclaveSpendingKeyStore().wrappingTag, initialTag)
+        var restored = legacy
+        let generation = UUID()
+        restored.standardVaultID = generation
+        XCTAssertFalse(try app.commitStandardWallet(restored, replacing: legacy), "Same wallet keeps its app connections")
+        XCTAssertEqual(store.selectedGeneration, generation)
+        XCTAssertEqual(store.removedGenerations, [nil])
+        let reloaded = LocalPolicyStore(storageURL: file)
+        XCTAssertEqual(reloaded.pocketConfig, restored)
+        let loaded = SecureEnclaveSpendingKeyStore(standardVaultID: reloaded.pocketConfig?.standardVaultID)
+        XCTAssertEqual(loaded.wrappingTag, initialTag + "." + generation.uuidString)
+        XCTAssertThrowsError(try app.commitStandardWallet(restored, replacing: legacy))
+        XCTAssertEqual(store.removedGenerations, [nil], "Replaying a commit cannot erase the active slot")
+    }
+
+    @MainActor
+    func testFailedRestoreWriteLeavesPriorGenerationSelectedAndRemovesOnlyStagedKey() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let liveFolder = directory.appendingPathComponent("live")
+        try FileManager.default.createDirectory(at: liveFolder, withIntermediateDirectories: true)
+        let file = liveFolder.appendingPathComponent("policy.json")
+        let policy = LocalPolicyStore(storageURL: file)
+        let store = SpySpendingKeyStore()
+        let activeID = UUID()
+        store.selectStandardVault(activeID)
+        let original = PocketConfiguration(
+            pocketMode: .standardEOA, pocketAddress: "0x" + String(repeating: "a", count: 40),
+            smartAccountP256PubKeyHex: nil, ledgerBackupOwnerAddress: nil,
+            smartAccountFactoryAddress: nil, smartAccountSaltHex: nil,
+            standardVaultID: activeID, isBackupVerified: true, createdAt: Date(timeIntervalSince1970: 123)
+        )
+        policy.savePocketConfiguration(original)
+        let lostMount = directory.appendingPathComponent("unavailable")
+        try FileManager.default.moveItem(at: liveFolder, to: lostMount)
+        let app = AppContainer(coreBridge: DefaultPostkeyCoreBridge(), spendingStore: store,
+                               deviceKeyStore: InMemoryDeviceKeyStore(), policyStore: policy,
+                               nonceTracker: NonceTrackerStore(storageURL: directory.appendingPathComponent("nonces")))
+        var staged = original
+        staged.standardVaultID = UUID()
+        XCTAssertThrowsError(try app.commitStandardWallet(staged, replacing: original)) { error in
+            guard case WalletCommitError.storageUnavailable = error else { return XCTFail("Expected disk write error") }
+        }
+        XCTAssertEqual(policy.pocketConfig, original)
+        XCTAssertEqual(store.selectedGeneration, activeID)
+        XCTAssertEqual(store.removedGenerations, [staged.standardVaultID])
+        try FileManager.default.moveItem(at: lostMount, to: liveFolder)
+        XCTAssertEqual(LocalPolicyStore(storageURL: file).pocketConfig, original)
+    }
 
     func testStrictKeySeparationPolicies() {
         let spending = KeychainStorageAttributes.policy(for: .spendingKey)
@@ -187,6 +257,17 @@ final class SpySpendingKeyStore: SpendingKeyStoreProtocol, @unchecked Sendable {
     var storedBlob: Data?
     var storedWrappedKek: Data?
     var shouldThrowBiometryInvalidated = false
+
+    var selectedGeneration: UUID?
+    var removedGenerations: [UUID?] = []
+    func stageStandardVault(_ blob: Data, rawKek32: Data) throws -> UUID {
+        try createStandardPocketWrappingKey()
+        try storeSealedStandardVaultBlob(blob, wrappedKek: wrapVaultKeyWithSecureEnclave(rawKek32))
+        return UUID()
+    }
+
+    func selectStandardVault(_ id: UUID?) { selectedGeneration = id }
+    func removeStandardVault(_ id: UUID?) { removedGenerations.append(id) }
 
     func createStandardPocketWrappingKey() throws {}
     func wrapVaultKeyWithSecureEnclave(_ rawKek32: Data) throws -> Data {

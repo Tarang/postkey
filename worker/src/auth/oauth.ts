@@ -361,7 +361,9 @@ async function browserAuthorization(request: Request, handle: () => Promise<Resp
   }
   if (status === 401 || status === 404 || status === 410) {
     return html(resultPage("This request has ended",
-      "Return to the app you wanted to connect. If it’s still waiting, start a new connection and keep that browser window open."),
+      status === 401
+        ? "Open the original browser tab. If it’s closed or cookies are blocked, allow cookies for Postkey and reconnect from your app."
+        : "Return to the app you wanted to connect. If it’s still waiting, start a new connection and keep that browser window open."),
       status, status === 401 ? { "www-authenticate": buildWwwAuthenticateHeader(request) } : {});
   }
   if (status === 403) {
@@ -438,12 +440,24 @@ async function authorize(request: Request, env: Env, fetchImpl: typeof fetch): P
   if (!created.ok) return created;
 
   const { poll_secret, ...link } = await created.json<LinkSession & { poll_secret: string }>();
-  const pairing = linkQR(env, url.origin, link);
   const ttl = Math.max(0, link.expires_at - Math.floor(Date.now() / 1000));
   const headers = {
     "set-cookie": `${pollCookieName(link.consent_id)}=${encodeURIComponent(poll_secret)}; HttpOnly; Secure; SameSite=Lax; Path=/oauth/authorize/poll; Max-Age=${ttl}`,
   };
-  if (request.headers.get("accept")?.includes("application/json")) {
+  const wantsJson = request.headers.get("accept")?.includes("application/json");
+  const pollPath = `/oauth/authorize/poll?consent_id=${encodeURIComponent(link.consent_id)}`;
+  // On a browser navigation, move to the stable polling URL *before* the
+  // first QR is displayed. Reloading or resuming the tab must not submit
+  // another authorization request or replace a code the phone just scanned.
+  // API clients that render the response body themselves still get the QR.
+  if (!wantsJson && request.headers.get("sec-fetch-mode") === "navigate") {
+    return new Response(null, {
+      status: 303,
+      headers: { ...headers, "cache-control": "no-store", location: pollPath },
+    });
+  }
+  const pairing = linkQR(env, url.origin, link);
+  if (wantsJson) {
     return json({
       status: "PENDING_PHONE_APPROVAL",
       consent_id: link.consent_id,
@@ -454,7 +468,7 @@ async function authorize(request: Request, env: Env, fetchImpl: typeof fetch): P
       redirect_host: new URL(link.redirect_uri).host,
       scopes: link.scopes,
       expires_at: link.expires_at,
-      poll_url: `${url.origin}/oauth/authorize/poll?consent_id=${encodeURIComponent(link.consent_id)}`,
+      poll_url: url.origin + pollPath,
     }, 202, headers);
   }
   return html(renderLink(link, pairing), 200, headers);
@@ -523,11 +537,13 @@ async function poll(request: Request, env: Env): Promise<Response> {
   const wantsJson = request.headers.get("accept")?.includes("application/json");
   const paused = url.searchParams.get("paused") === "1";
   let wallet = env;
+  let expiresAt: number | undefined;
   if (consentId.startsWith("lnk_")) {
     // Only the session's own authenticated lookup can select the wallet.
     const lookup = await internalPost(env, "links/lookup", proof);
     if (!lookup.ok) return lookup;
     const link = await lookup.json<LinkSession>();
+    expiresAt = link.expires_at;
     if (!link.wallet_route || !link.ready) {
       if (wantsJson) {
         return json({ consent_id: consentId, status: "PENDING", verification_code: link.verification_code }, 202);
@@ -537,7 +553,7 @@ async function poll(request: Request, env: Env): Promise<Response> {
       if (!link.wallet_route) return html(renderLink(link, linkQR(env, url.origin, link), paused));
       return html(pendingPage(
         appIdentity(link.client_id, link.client_name, link.redirect_uri),
-        consentId, link.verification_code, link.scopes, paused, true
+        consentId, link.verification_code, link.scopes, paused, true, expiresAt
       ));
     }
     wallet = withWallet(env, link.wallet_route);
@@ -576,7 +592,7 @@ async function poll(request: Request, env: Env): Promise<Response> {
     }
     return html(pendingPage(
       appIdentity(claim.client_id, claim.client_name ?? "", claim.redirect_uri),
-      consentId, claim.verification_code ?? "—", claim.scopes ?? [], paused
+      consentId, claim.verification_code ?? "—", claim.scopes ?? [], paused, false, expiresAt
     ));
   }
   if (claim.status === "DENIED" || claim.status === "EXPIRED") {

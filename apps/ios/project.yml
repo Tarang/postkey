@@ -11,7 +11,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "5"
+    CURRENT_PROJECT_VERSION: "6"
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -33,11 +33,15 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Resources/PostkeySmartAccountCreationCode.hex
         buildPhase: resources
+      - path: Resources/PostkeySmartAccountV2.hex
+        buildPhase: resources
     info:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: Postkey
         PostkeyHost: "$(POSTKEY_HOST)"
+        PostkeyLedgerChainID: "$(POSTKEY_LEDGER_CHAIN_ID)"
+        PostkeyLedgerFactory: "$(POSTKEY_ACCOUNT_FACTORY_V2_ADDRESS)"
         PostkeyWorkerFingerprint: "$(POSTKEY_WORKER_FINGERPRINT)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"

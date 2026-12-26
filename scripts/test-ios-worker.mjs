@@ -40,8 +40,22 @@ const server = new Miniflare(convertV4MiniflareOptions({
   bindings: { ...setup.secrets, WORKER_ID: setup.worker_id, DCR_ENABLED: "false" },
   kvNamespaces: ["OAUTH_KV"],
   durableObjects: { WALLET_COORDINATOR: { className: "WalletCoordinatorDO", useSQLite: true } },
-  // No network access. Model the metadata for Grok Bot's registered Cursor client.
-  outboundService(request) {
+  // No external network. Exercise actual workerd fetch against a tiny Polygon fixture
+  // and the registered Grok Bot client metadata.
+  async outboundService(request) {
+    if (request.url === "https://polygon.drpc.org/" && request.method === "POST") {
+      const { id, method, params } = await request.json();
+      const answer = result => Response.json({ jsonrpc: "2.0", id, result });
+      if (method === "eth_chainId") return answer("0x89");
+      if (method === "eth_getBalance" && /^0x[0-9a-f]{40}$/i.test(params[0])) {
+        return answer("0xde0b6b3a7640000");
+      }
+      if (method === "eth_call" && params[0]?.to?.toLowerCase() === "0xc2132d05d31c914a87c6611c10748aeb04b58e8f" &&
+          /^0x70a082310{24}[0-9a-f]{40}$/i.test(params[0].data)) {
+        return answer("0x" + "7".padStart(64, "0"));
+      }
+      return new Response(null, { status: 400 });
+    }
     if (request.url !== clientId || request.method !== "GET") return new Response(null, { status: 403 });
     return Response.json({
       client_id: clientId, client_name: "Cursor",

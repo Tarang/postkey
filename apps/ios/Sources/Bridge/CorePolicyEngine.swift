@@ -13,21 +13,23 @@ public enum SmartAccountCreate2 {
 
     private final class BundleLocator {}
 
-    public static func loadVerifiedCreationCode() throws -> Data {
+    public static func loadVerifiedCreationCode(ledgerV2: Bool = false) throws -> Data {
+        let name = ledgerV2 ? "PostkeySmartAccountV2" : "PostkeySmartAccountCreationCode"
+        let expectedHash = ledgerV2 ? String(LedgerBytecode.hash.dropFirst(2)) : expectedCreationCodeHashHex
         let bundles = [Bundle.main, Bundle(for: BundleLocator.self)]
         var hexString: String?
         for bundle in bundles {
-            if let url = bundle.url(forResource: "PostkeySmartAccountCreationCode", withExtension: "hex"),
+            if let url = bundle.url(forResource: name, withExtension: "hex"),
                let content = try? String(contentsOf: url, encoding: .utf8) {
                 hexString = content.trimmingCharacters(in: .whitespacesAndNewlines)
                 break
             }
         }
         guard let hexString, let bytes = WireEncoding.hexToData(hexString), !bytes.isEmpty else {
-            throw CoreBridgeError.serializationError("Missing bundled PostkeySmartAccountCreationCode.hex resource")
+            throw CoreBridgeError.serializationError("Missing bundled wallet contract")
         }
         let actualHash = Keccak256.hashHex(bytes)
-        guard actualHash == expectedCreationCodeHashHex else {
+        guard actualHash == expectedHash else {
             throw CoreBridgeError.serializationError("Bundled PostkeySmartAccount creationCodeHash mismatch: \(actualHash)")
         }
         return bytes
@@ -38,14 +40,15 @@ public enum SmartAccountCreate2 {
         ownerQx: Data,
         ownerQy: Data,
         backupOwnerAddress: String,
-        recoveryDelay: UInt64 = 0
+        recoveryDelay: UInt64 = 0,
+        ledgerV2: Bool = false
     ) throws -> Data {
         guard ownerQx.count == 32, ownerQy.count == 32,
               let epBytes = WireEncoding.hexToData(entryPoint), epBytes.count == 20,
               let backupBytes = WireEncoding.hexToData(backupOwnerAddress), backupBytes.count == 20 else {
             throw CoreBridgeError.serializationError("Invalid SmartAccount initCode constructor arguments")
         }
-        let creationCode = try loadVerifiedCreationCode()
+        let creationCode = try loadVerifiedCreationCode(ledgerV2: ledgerV2)
         // abi.encode(address(entryPoint), bytes32(ownerQx), bytes32(ownerQy), address(recoveryOwner), uint64(recoveryDelay))
         var ctorArgs = Data(capacity: 160)
         ctorArgs.append(Data(repeating: 0, count: 12))
@@ -67,7 +70,8 @@ public enum SmartAccountCreate2 {
         saltHex: String,
         recoveryDelay: UInt64 = 0,
         initCodeHashHex: String? = nil,
-        entryPoint: String = canonicalEntryPointV07
+        entryPoint: String = canonicalEntryPointV07,
+        ledgerV2: Bool = false
     ) throws -> String {
         guard let pubBytes = WireEncoding.hexToData(p256PubKeyRaw64Hex), pubBytes.count == 64 else {
             throw CoreBridgeError.invalidHexPayload
@@ -95,7 +99,7 @@ public enum SmartAccountCreate2 {
 
         let create2Salt = Keccak256.hash(saltPreimage)
         let initCodeHash: Data
-        if let provided = initCodeHashHex {
+        if let provided = initCodeHashHex, !ledgerV2 {
             guard let bytes = WireEncoding.hexToData(provided), bytes.count == 32 else {
                 throw CoreBridgeError.invalidHexPayload
             }
@@ -106,7 +110,8 @@ public enum SmartAccountCreate2 {
                 ownerQx: Data(ownerQx),
                 ownerQy: Data(ownerQy),
                 backupOwnerAddress: backupOwnerAddress,
-                recoveryDelay: recoveryDelay
+                recoveryDelay: recoveryDelay,
+                ledgerV2: ledgerV2
             )
         }
 

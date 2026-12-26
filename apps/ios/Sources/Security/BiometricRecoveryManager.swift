@@ -10,11 +10,14 @@ public final class BiometricRecoveryManager {
     public private(set) var state: BiometricInvalidationState = .valid
     public private(set) var biometryDisplayName: String = "Face ID"
 
-    private let domainStateStorageKey = "org.postkey.biometry.evaluatedDomainState.v1"
+    let domainStateStorageKey: String
     private let defaults: UserDefaults
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, ledgerProfile: Bool = false) {
         self.defaults = defaults
+        domainStateStorageKey = ledgerProfile
+            ? "org.postkey.biometry.evaluatedDomainState.ledger.v2"
+            : "org.postkey.biometry.evaluatedDomainState.v1"
         refreshBiometryCapability()
     }
 

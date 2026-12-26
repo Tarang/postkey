@@ -63,6 +63,7 @@ final class WalletBalanceServiceTests: XCTestCase {
         let pinned = RpcPreferences(customPrimaryRpcByChain: [137: Self.polygonRPC])
         let unavailable = await service.polygonBalances(for: Self.wallet, preferences: pinned)
         XCTAssertTrue(unavailable.isUnavailable)
+        XCTAssertEqual(unavailable.verificationIssue, .unreachable)
     }
 
     @MainActor
@@ -144,6 +145,7 @@ final class WalletBalanceServiceTests: XCTestCase {
         }
         let network = await service.polygonBalances(for: Self.wallet, preferences: RpcPreferences())
         XCTAssertTrue(network.isUnavailable)
+        XCTAssertEqual(network.verificationIssue, .wrongNetwork)
         XCTAssertEqual(network.assets.map(\.amount), [nil, nil])
     }
 
@@ -163,6 +165,7 @@ final class WalletBalanceServiceTests: XCTestCase {
         let networks = await service.balances(for: Self.wallet, preferences: RpcPreferences(customPrimaryRpcByChain: [1: custom]))
         XCTAssertEqual(networks[0].assets.map(\.amount), ["0", nil, nil])
         XCTAssertTrue(networks[0].isPartial)
+        XCTAssertNil(networks[0].verificationIssue)
         XCTAssertFalse(networks[0].hasFunds)
         XCTAssertTrue(networks.dropFirst().allSatisfy { $0.isUnavailable && !$0.isPartial })
     }
@@ -175,6 +178,10 @@ final class WalletBalanceServiceTests: XCTestCase {
         }
         let badAddress = await service.balances(for: "not an address", preferences: RpcPreferences())
         XCTAssertTrue(badAddress.allSatisfy(\.isUnavailable))
+        XCTAssertTrue(badAddress.allSatisfy { $0.verificationIssue == .invalidAddress })
+        let wrongChecksum = "0x" + String(repeating: "a", count: 39) + "A"
+        let blocked = await service.polygonBalances(for: wrongChecksum, preferences: RpcPreferences())
+        XCTAssertEqual(blocked.verificationIssue, .invalidAddress)
         let prefs = RpcPreferences(customPrimaryRpcByChain: [
             1: URL(string: "http://rpc.example.test")!,
             8453: URL(string: "https://user@rpc.example.test")!,
@@ -183,6 +190,7 @@ final class WalletBalanceServiceTests: XCTestCase {
         ])
         let badEndpoints = await service.balances(for: Self.wallet, preferences: prefs)
         XCTAssertTrue(badEndpoints.allSatisfy(\.isUnavailable))
+        XCTAssertTrue(badEndpoints.allSatisfy { $0.verificationIssue == .invalidProvider })
     }
 
     @MainActor
@@ -204,6 +212,72 @@ final class WalletBalanceServiceTests: XCTestCase {
 }
 
 extension WalletBalanceServiceTests {
+    private func watchDirectory() -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        return directory
+    }
+
+    func testSavedViewOnlyAddressIsOptInLocalAndSeparateForEachWallet() throws {
+        let directory = watchDirectory()
+        let store = PolygonWatchStore(directory: directory)
+        let address = "0x" + String(repeating: "b", count: 40)
+        let anotherWallet = "0x" + String(repeating: "c", count: 40)
+        XCTAssertNil(try store.load(for: Self.wallet))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        let saved = try store.save(PolygonWatch(address: address, label: .phantom), for: Self.wallet)
+        XCTAssertEqual(saved.address, AddressFormatting.toChecksumAddress(address))
+        let reopened = PolygonWatchStore(directory: directory)
+        let checksummedWallet = try XCTUnwrap(AddressFormatting.toChecksumAddress(Self.wallet))
+        XCTAssertEqual(try reopened.load(for: checksummedWallet), saved)
+        XCTAssertNil(try reopened.load(for: anotherWallet))
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let file = try XCTUnwrap(files.first)
+        XCTAssertEqual(files.count, 1)
+        XCTAssertFalse(file.lastPathComponent.contains(Self.wallet))
+        let fields = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: file))
+        XCTAssertEqual(fields, ["address": saved.address, "label": "Phantom"])
+        let resource = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(resource.isExcludedFromBackup, true)
+
+        let replacement = try reopened.save(PolygonWatch(address: anotherWallet, label: .ledger), for: Self.wallet)
+        XCTAssertEqual(try store.load(for: Self.wallet), replacement)
+        try store.remove(for: anotherWallet)
+        XCTAssertEqual(try reopened.load(for: Self.wallet), replacement)
+        try reopened.remove(for: Self.wallet)
+        XCTAssertNil(try store.load(for: Self.wallet))
+        XCTAssertNoThrow(try reopened.remove(for: Self.wallet))
+    }
+
+    func testInvalidOrSameAddressCannotReplaceSavedAddress() throws {
+        let directory = watchDirectory()
+        let store = PolygonWatchStore(directory: directory)
+        let valid = PolygonWatch(address: "0x" + String(repeating: "b", count: 40), label: .polygon)
+        let original = try store.save(valid, for: Self.wallet)
+        let same = try XCTUnwrap(AddressFormatting.toChecksumAddress(Self.wallet))
+        for invalid in [same, "0x1234", "0x" + String(repeating: "a", count: 64), String(repeating: "words ", count: 12)] {
+            XCTAssertThrowsError(try store.save(PolygonWatch(address: invalid, label: .phantom), for: Self.wallet))
+            XCTAssertEqual(try store.load(for: Self.wallet), original)
+        }
+        XCTAssertThrowsError(try store.save(valid, for: "invalid"))
+        XCTAssertThrowsError(try store.remove(for: "invalid"))
+    }
+
+    func testUnreadableViewOnlyAddressCanBeForgottenWithoutAffectingTheWallet() throws {
+        let directory = watchDirectory()
+        let store = PolygonWatchStore(directory: directory)
+        try store.save(PolygonWatch(address: "0x" + String(repeating: "b", count: 40), label: .polygon), for: Self.wallet)
+        let file = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        let corrupt = try JSONEncoder().encode(PolygonWatch(address: Self.wallet, label: .polygon))
+        for data in [Data(), Data(repeating: 0, count: 512), corrupt] {
+            try data.write(to: file)
+            XCTAssertThrowsError(try store.load(for: Self.wallet))
+        }
+        try store.remove(for: Self.wallet)
+        XCTAssertNil(try store.load(for: Self.wallet))
+    }
+
     func testPublicAddressCheckAcceptsOnlyCompleteAddresses() throws {
         let lower = "0x" + String(repeating: "a", count: 40)
         let checksum = try XCTUnwrap(AddressFormatting.toChecksumAddress(lower))
@@ -213,5 +287,30 @@ extension WalletBalanceServiceTests {
         XCTAssertNil(PublicAddressCheck.validated(String(repeating: "words ", count: 12)))
         XCTAssertNil(PublicAddressCheck.validated("0x…"))
         XCTAssertNil(PublicAddressCheck.validated("0x" + String(repeating: "a", count: 39) + "A"))
+    }
+}
+
+extension WalletBalanceServiceTests {
+    @MainActor
+    func testLedgerOnlyReadsItsOwnNetworkNativeCurrencyAndUSDC() async throws {
+        for id: UInt64 in [8453, 42161, 84532, 421614] {
+            let chain = try XCTUnwrap(SupportedChain.byChainId(id))
+            let service = Self.service { url, method, params in
+                XCTAssertEqual(url, chain.defaultPrimaryRpcURL)
+                switch method {
+                case "eth_chainId": return "0x" + String(id, radix: 16)
+                case "eth_getBalance": return "0x1"
+                case "eth_call":
+                    let body = try XCTUnwrap(params.first as? [String: String])
+                    let contract = try XCTUnwrap(body["to"])
+                    XCTAssertEqual(CanonicalTokenRegistry.bundledV1.asset(chainId: id, contractAddress: contract)?.symbol, "USDC")
+                    return Self.zeroWord
+                default: throw URLError(.badServerResponse)
+                }
+            }
+            let value = await service.ledgerBalances(for: Self.wallet, chain: chain, preferences: RpcPreferences())
+            XCTAssertEqual(value.assets.map { $0.asset.symbol }, ["ETH", "USDC"])
+            XCTAssertFalse(value.isPartial || value.isUnavailable)
+        }
     }
 }

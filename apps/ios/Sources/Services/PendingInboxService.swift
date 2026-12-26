@@ -32,6 +32,7 @@ public final class PendingInboxService {
     private let policyStore: LocalPolicyStore
     private let authLog: AuthorizationLogStore
 
+    private var refreshID = UUID()
     private var pollingTask: Task<Void, Never>?
     private var wsTask: Task<Void, Never>?
     private var activeWebSocket: URLSessionWebSocketTask?
@@ -79,6 +80,7 @@ public final class PendingInboxService {
     }
 
     public func stopSync() {
+        refreshID = UUID()
         pollingTask?.cancel()
         pollingTask = nil
         wsTask?.cancel()
@@ -99,15 +101,31 @@ public final class PendingInboxService {
         lastSyncError = nil
     }
 
+    func removeDeclined(_ approvalId: String) {
+        refreshID = UUID()
+        pendingApprovals.removeAll { $0.approvalId == approvalId }
+        mutedPendingApprovals.removeAll { $0.approvalId == approvalId }
+    }
+
+    func isCurrent(_ model: ClearSigningDisplayModel) -> Bool {
+        pendingApprovals.contains {
+            $0.approvalId == model.approvalId && $0.sequence == model.sequence &&
+            $0.verifiedUnsignedPayload == model.verifiedUnsignedPayload && !$0.policyDecision.isBlocked
+        }
+    }
+
     public func refreshNow(deviceHandle: OpaqueDeviceIdentityHandle) async {
         guard let worker = policyStore.pairedWorker,
               let pocket = policyStore.pocketConfig else {
             return
         }
 
+        let generation = UUID()
+        refreshID = generation
         do {
             let inbox = try await workerClient.fetchDeviceInbox(worker: worker, deviceHandle: deviceHandle)
-            guard !Task.isCancelled, worker == policyStore.pairedWorker, pocket == policyStore.pocketConfig else { return }
+            guard !Task.isCancelled, generation == refreshID, worker == policyStore.pairedWorker,
+                  pocket == policyStore.pocketConfig else { return }
             coordinatorFrozen = inbox.frozen
             pendingConsents = inbox.pendingConsents
             lastSyncedAt = Date()
@@ -129,6 +147,7 @@ public final class PendingInboxService {
                 }
             }
 
+            guard generation == refreshID else { return }
             await processWireApprovals(
                 inbox.pendingApprovals,
                 worker: worker,
@@ -136,7 +155,7 @@ public final class PendingInboxService {
                 deviceHandle: deviceHandle
             )
         } catch {
-            guard !Task.isCancelled, worker == policyStore.pairedWorker else { return }
+            guard !Task.isCancelled, generation == refreshID, worker == policyStore.pairedWorker else { return }
             lastSyncError = error.localizedDescription
         }
     }
@@ -149,11 +168,13 @@ public final class PendingInboxService {
         pocket: PocketConfiguration,
         deviceHandle: OpaqueDeviceIdentityHandle
     ) async {
+        let generation = refreshID
         var visible: [ClearSigningDisplayModel] = []
         var muted: [ClearSigningDisplayModel] = []
         var rejected: [(String, String, String)] = []
 
         for item in items where item.state == .pendingApproval {
+            guard !Task.isCancelled, generation == refreshID else { return }
             do {
                 let model = try decodeSingleWireItem(
                     item: item,
@@ -161,13 +182,14 @@ public final class PendingInboxService {
                     pocket: pocket,
                     deviceHandle: deviceHandle
                 )
-                let verifiedModel = await verifier.independentlyVerify(
+                let independentlyVerified = await verifier.independentlyVerify(
                     model: model,
                     rpcPrefs: policyStore.state.rpcPreferences,
                     spendLimits: policyStore.state.spendLimits,
                     spendHistory: policyStore.state.spendHistory
                 )
-                if policyStore.isAgentMuted(item.clientId) {
+                let verifiedModel = policyStore.applyingPriceRequirement(to: independentlyVerified)
+                if policyStore.isAgentMuted(verifiedModel.untrustedContext.clientId) {
                     muted.append(verifiedModel)
                 } else {
                     visible.append(verifiedModel)
@@ -178,7 +200,8 @@ public final class PendingInboxService {
             }
         }
 
-        guard !Task.isCancelled, worker == policyStore.pairedWorker, pocket == policyStore.pocketConfig else { return }
+        guard !Task.isCancelled, generation == refreshID,
+              worker == policyStore.pairedWorker, pocket == policyStore.pocketConfig else { return }
         pendingApprovals = visible
         mutedPendingApprovals = muted
         rejectedDecodeItems = rejected

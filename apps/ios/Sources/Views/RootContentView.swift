@@ -9,6 +9,7 @@ public enum PostkeyTab: Hashable, Sendable {
 
 public struct RootContentView: View {
     public let container: AppContainer
+    @Environment(\.ledgerProfile) private var profile
     @State private var onboardingVM: OnboardingViewModel
 
     public init(container: AppContainer) {
@@ -18,7 +19,9 @@ public struct RootContentView: View {
 
     public var body: some View {
         Group {
-            if let wallet = container.policyStore.pocketConfig,
+            if profile?.isSecondary == true && container.policyStore.pocketConfig?.isBackupVerified != true {
+                NavigationStack { LedgerWalletView(container: container) }
+            } else if let wallet = container.policyStore.pocketConfig,
                wallet.pocketMode != .standardEOA || wallet.isBackupVerified {
                 // A restore can replace the wallet while the app is open. All
                 // navigation, tokens and in-progress reviews belong to one wallet.

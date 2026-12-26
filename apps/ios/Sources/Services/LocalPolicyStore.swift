@@ -18,6 +18,9 @@ public struct PersistedLocalPolicyState: Codable, Sendable {
     public var addressBook: [AddressBookEntry] = []
     public var outboundHistory: [OutboundRecipientRecord] = []
     public var spendLimits: CumulativeSpendLimit = .default
+    /// Older installations warned on a missing price. Keep that choice until the
+    /// user explicitly requires a USD estimate for both payment and network fee.
+    public var requirePriceEstimates: Bool?
     public var spendHistory: [SpendHistoryEntry] = []
     public var rpcPreferences: RpcPreferences = RpcPreferences()
     public var rejectionBackoffByClient: [String: RejectionBackoffState] = [:]
@@ -78,24 +81,95 @@ public final class LocalPolicyStore {
     /// restore. Re-sealing the same wallet must not disconnect its apps.
     @discardableResult
     public func savePocketConfiguration(_ config: PocketConfiguration) -> Bool {
-        let changed = state.pocketConfig?.pocketMode != config.pocketMode ||
-            state.pocketConfig?.pocketAddress.lowercased() != config.pocketAddress.lowercased()
-        if changed {
-            state.pairedWorker = nil
-            // Preserve device safety controls. A freeze on the previous
-            // wallet cannot count as synced to the next coordinator.
-            if state.localPanicFrozen { state.localFreezeSyncedWithCoordinator = false }
-        }
-        state.pocketConfig = config
+        let (next, changed) = replacingWallet(with: config)
+        state = next
         persist()
         return changed
     }
 
+    /// A newly created or restored key must remain pending until its policy
+    /// snapshot has been durably saved. Throw rather than accepting a partial switch.
+    @discardableResult
+    func saveStandardWallet(_ config: PocketConfiguration) throws -> Bool {
+        guard config.pocketMode == .standardEOA else {
+            throw CoreBridgeError.policyHardBlocked(["Expected a standard wallet backup."])
+        }
+        let (next, changed) = replacingWallet(with: config)
+        try writeState(next)
+        state = next
+        return changed
+    }
+
+    private func replacingWallet(with config: PocketConfiguration) -> (PersistedLocalPolicyState, Bool) {
+        var next = state
+        let changed = state.pocketConfig?.pocketMode != config.pocketMode ||
+            state.pocketConfig?.pocketAddress.lowercased() != config.pocketAddress.lowercased()
+        if changed {
+            next.pairedWorker = nil
+            // Preserve device safety controls. A freeze on the previous
+            // wallet cannot count as synced to the next coordinator.
+            if next.localPanicFrozen { next.localFreezeSyncedWithCoordinator = false }
+        }
+        next.pocketConfig = config
+        return (next, changed)
+    }
+
     public func markBackupVerified() {
-        guard var config = state.pocketConfig else { return }
+        guard let address = state.pocketConfig?.pocketAddress else { return }
+        try? markStandardBackupVerified(address)
+    }
+
+    func markStandardBackupVerified(_ address: String) throws {
+        guard var config = state.pocketConfig, config.pocketMode == .standardEOA,
+              let expected = AddressFormatting.normalizeLowercase(config.pocketAddress),
+              expected == AddressFormatting.normalizeLowercase(address) else {
+            throw CoreBridgeError.policyHardBlocked(["The wallet changed. Check your backup again."])
+        }
+        var next = state
         config.isBackupVerified = true
-        state.pocketConfig = config
-        persist()
+        next.pocketConfig = config
+        try writeState(next)
+        state = next
+    }
+
+    func clearUnverifiedStandardPocket() throws {
+        guard let config = state.pocketConfig else { return }
+        guard !config.isBackupVerified, config.pocketMode == .standardEOA, state.pairedWorker == nil else {
+            throw CoreBridgeError.policyHardBlocked(["Only an unfinished standard wallet can be removed here."])
+        }
+        var next = state
+        next.pocketConfig = nil
+        try writeState(next)
+        state = next
+    }
+
+    /// A Ledger setup starts in a pending state and must never replace an
+    /// existing phone wallet or inherit an existing app connection.
+    func saveNewLedgerWallet(_ pocket: PocketConfiguration) throws {
+        guard state.pocketConfig == nil, state.pairedWorker == nil,
+              pocket.pocketMode == .smartAccountP256, !pocket.isBackupVerified else {
+            throw CoreBridgeError.policyHardBlocked(["Ledger setup requires an iPhone with no wallet or app connection."])
+        }
+        var next = state
+        next.pocketConfig = pocket
+        if next.localPanicFrozen { next.localFreezeSyncedWithCoordinator = false }
+        try writeState(next)
+        state = next
+    }
+
+    /// Called after the on-chain check and explicit recovery owner confirmation.
+    func confirmLedgerWallet(_ address: String) throws {
+        guard var pocket = state.pocketConfig, pocket.pocketMode == .smartAccountP256,
+              !pocket.isBackupVerified, state.pairedWorker == nil,
+              let expected = AddressFormatting.normalizeLowercase(pocket.pocketAddress),
+              expected == AddressFormatting.normalizeLowercase(address) else {
+            throw CoreBridgeError.policyHardBlocked(["The pending Ledger wallet changed. Review its address again."])
+        }
+        var next = state
+        pocket.isBackupVerified = true
+        next.pocketConfig = pocket
+        try writeState(next)
+        state = next
     }
 
     /// Clears an unfinished, unverified wallet during onboarding so the user can navigate Back
@@ -231,23 +305,47 @@ public final class LocalPolicyStore {
         persist()
     }
 
-    public func updateSpendLimits(_ limits: CumulativeSpendLimit) {
-        state.spendLimits = limits
-        persist()
+    /// Apply only the fields shown in the review. Preserve the native caps and
+    /// any history committed while the biometric prompt was visible.
+    func updateSpendLimits(_ change: SpendingLimitChange,
+                           authorizeIncrease: @MainActor () async -> Bool) async throws {
+        func validateReview() throws {
+            guard let pocket = state.pocketConfig, pocket == change.wallet,
+                  change.previous == PhoneSpendingLimits(state: state),
+                  change.previous != change.proposed else { throw SpendingLimitError.staleReview }
+            if change.needsAuthorization, isLocallyFrozen { throw SpendingLimitError.frozen }
+        }
+
+        try validateReview()
+        if change.needsAuthorization {
+            guard await authorizeIncrease() else { throw SpendingLimitError.notConfirmed }
+            try validateReview()
+        }
+        try Task.checkCancellation()
+        var next = state
+        next.spendLimits.rolling24hUsdCap = change.proposed.dailyUSD
+        next.spendLimits.maxFeePerTxUsd = change.proposed.feeUSD
+        next.requirePriceEstimates = change.proposed.requirePrices
+        do {
+            try writeState(next)
+        } catch {
+            throw SpendingLimitError.saveFailed
+        }
+        state = next
     }
 
     private func persist() {
-        do {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys]
-            let data = try encoder.encode(state)
-            try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-            var url = fileURL
-            var resourceValues = URLResourceValues()
-            resourceValues.isExcludedFromBackup = true
-            try? url.setResourceValues(resourceValues)
-        } catch {
-            // Persistence error surfaced via diagnostics; never crashes offline freeze flow.
-        }
+        try? writeState(state)
+    }
+
+    private func writeState(_ snapshot: PersistedLocalPolicyState) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(snapshot)
+        try data.write(to: fileURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        var url = fileURL
+        var resourceValues = URLResourceValues()
+        resourceValues.isExcludedFromBackup = true
+        try? url.setResourceValues(resourceValues)
     }
 }

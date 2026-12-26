@@ -74,7 +74,10 @@ public struct ReceiveView: View {
 
         VStack(alignment: .leading, spacing: 7) {
             Label("Check the network", systemImage: "network").font(.headline)
-            Text("Confirm the full address and network before sending. Postkey can show Polygon balances but can’t send from Polygon.")
+            Text(pocket.ledgerChainID.flatMap(SupportedChain.byChainId).map {
+                "Use only " + $0.displayName + " for this wallet. Receive USDC for payments and ETH for network fees." +
+                ($0.isTestnet ? " This is a test wallet. Use test tokens only." : "")
+            } ?? "Confirm the full address and network before sending. Postkey can show Polygon balances but can’t send from Polygon.")
                 .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(3)
             Text("You don’t need a deposit to connect an app or check a balance.")
                 .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)

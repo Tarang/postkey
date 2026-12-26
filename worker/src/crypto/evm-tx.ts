@@ -1,4 +1,5 @@
 import contractsManifest from "../../../contracts/abi/postkey-contracts.v1.json" with { type: "json" };
+import ledgerManifest from "../../../contracts/abi/postkey-contracts.v2.json" with { type: "json" };
 import { bytesToHex, concatBytes, hexToBytes, keccak256 } from "./encoding.js";
 import { normalizeEvmAddress } from "../registry.js";
 import { PostkeyError, type Env, type SupportedIntent } from "../types.js";
@@ -9,11 +10,14 @@ export const POSTKEY_SMART_ACCOUNT_CREATION_CODE_HEX =
   contractsManifest.contracts.PostkeySmartAccount.creationCode;
 export const POSTKEY_SMART_ACCOUNT_CREATION_CODE_HASH =
   contractsManifest.contracts.PostkeySmartAccount.creationCodeHash.toLowerCase();
+export const LEDGER_ACCOUNT_CREATION_CODE_HASH =
+  ledgerManifest.contracts.PostkeySmartAccount.creationCodeHash.toLowerCase();
 
 export const MAX_RECOVERY_DELAY_SEC = 30 * 86400; // 30 days max recovery timelock
 export const SMART_ACCOUNT_VERIFICATION_GAS_LIMIT = 350_000n;
 export const SMART_ACCOUNT_PRE_VERIFICATION_GAS = 60_000n;
 export const SMART_ACCOUNT_MIN_TRANSFER_CALL_GAS = 120_000n;
+export const LEDGER_TRANSFER_CALL_GAS = 300_000n;
 export const SMART_ACCOUNT_MIN_SWAP_CALL_GAS = 320_000n;
 export const EOA_MIN_SWAP_GAS = 280_000n;
 
@@ -330,15 +334,18 @@ export function computeSmartAccountBindingSalt(params: {
 
 /**
  * Derives canonical PostkeySmartAccount initCodeHash strictly SERVER-SIDE from the pinned
- * `contracts/abi/postkey-contracts.v1.json` creationCode (NEVER accepts caller-supplied init_code_hash!):
+ * v1 or v2 creationCode selected by the pinned factory (never caller-supplied bytecode):
  * keccak256(PostkeySmartAccount.creationCode || abi.encode(entryPoint, ownerQx, ownerQy, recoveryOwner, recoveryDelay))
  */
 export function computeCanonicalSmartAccountInitCodeHash(params: {
   pocketPubKey64: Uint8Array;
   backupOwner: string;
   recoveryDelay: bigint;
+  accountVersion?: 1 | 2;
 }): string {
-  const creationCode = hexToBytes(POSTKEY_SMART_ACCOUNT_CREATION_CODE_HEX);
+  const creationCode = hexToBytes(params.accountVersion === 2
+    ? ledgerManifest.contracts.PostkeySmartAccount.creationCode
+    : POSTKEY_SMART_ACCOUNT_CREATION_CODE_HEX);
   const ownerQx = params.pocketPubKey64.subarray(0, 32);
   const ownerQy = params.pocketPubKey64.subarray(32, 64);
   const constructorArgs = concatBytes(
@@ -360,6 +367,7 @@ export function computeCanonicalSmartAccountAddress(params: {
   backupOwner: string;
   recoveryDelay: bigint;
   userSaltHex: string;
+  accountVersion?: 1 | 2;
 }): { create2Salt: string; initCodeHash: string; address: string } {
   const create2Salt = computeSmartAccountBindingSalt({
     pocketPubKey64: params.pocketPubKey64,
@@ -368,6 +376,7 @@ export function computeCanonicalSmartAccountAddress(params: {
     userSaltHex: params.userSaltHex,
   });
   const initCodeHash = computeCanonicalSmartAccountInitCodeHash({
+    accountVersion: params.accountVersion,
     pocketPubKey64: params.pocketPubKey64,
     backupOwner: params.backupOwner,
     recoveryDelay: params.recoveryDelay,

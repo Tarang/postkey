@@ -241,7 +241,9 @@ private extension AuthorizationLogEntry {
         let caution = PostkeyTheme.coral
         let success = PostkeyTheme.emerald
         switch eventType {
-        case "APPROVAL_SIGNED_AND_BROADCAST": return ("Payment sent", "arrow.up.right", success)
+        case "APPROVAL_SIGNED_AND_BROADCAST": return ("Payment submitted", "arrow.up.right", accent)
+        case "APPROVAL_CONFIRMED": return ("Payment confirmed", "checkmark.circle", success)
+        case "APPROVAL_REVERTED": return ("Payment failed", "xmark.circle", caution)
         case "APPROVAL_REJECTED": return ("Request declined", "xmark", caution)
         case "APPROVAL_SUBMISSION_UNKNOWN": return ("Check transfer status", "clock", PostkeyTheme.amber)
         case "LOCAL_PANIC_FREEZE_ACTIVATED": return ("Wallet frozen", "snowflake", caution)

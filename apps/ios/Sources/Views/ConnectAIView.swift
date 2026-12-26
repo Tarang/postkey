@@ -8,6 +8,13 @@ public struct ConnectAIView: View {
     @State private var scanning = false
     @State private var revoke: ScopedBearerTokenInfo?
     @Environment(\.scenePhase) private var phase
+    @Environment(\.postkeyTab) private var tab
+
+    private var showingApps: Bool {
+        phase == .active && tab.wrappedValue == .connectAI && !scanning && viewModel.isServerPaired
+    }
+
+    private var walletAddress: String? { container.policyStore.pocketConfig?.pocketAddress }
 
     public var body: some View {
         NavigationStack {
@@ -21,10 +28,10 @@ public struct ConnectAIView: View {
                 if viewModel.pendingConsents.isEmpty {
                     connect
                 } else if let request = singleRequest {
-                    AppAccessIdentity(request: request)
+                    AppAccessIdentity(request: request, walletAddress: walletAddress)
                 } else {
                     ForEach(viewModel.pendingConsents) { request in
-                        AppAccessIdentity(request: request)
+                        AppAccessIdentity(request: request, walletAddress: walletAddress)
                         consentActions(request)
                         Divider()
                     }
@@ -52,19 +59,22 @@ public struct ConnectAIView: View {
             }
             .navigationTitle("Apps")
             .navigationDestination(isPresented: $scanning) {
-                PairingScannerView(viewModel: PairingViewModel(container: container))
+                PairingScannerView(viewModel: PairingViewModel(container: container, consents: viewModel))
             }
             .refreshable { await refresh() }
-            .task(id: phase) {
-                if phase == .active { await refresh() }
+            .task(id: showingApps) {
+                guard showingApps else { return }
+                await refresh()
+                // Some browsers suspend the exchange until their tab is
+                // foregrounded. Keep checking while Apps is visible.
+                while !Task.isCancelled, showingApps {
+                    do { try await Task.sleep(for: .seconds(25)) } catch { return }
+                    guard showingApps else { return }
+                    await viewModel.refreshTokens()
+                }
             }
-            .task(id: scanning) {
-                // The browser completes the exchange asynchronously after the phone finishes.
-                if scanning { return }
-                await refreshAfterApproval()
-            }
-            .task(id: viewModel.connectionMessage) {
-                guard viewModel.connectionMessage != nil else { return }
+            .task(id: showingApps ? viewModel.connectionMessage : nil) {
+                guard showingApps, viewModel.connectionMessage != nil else { return }
                 await refreshAfterApproval()
                 if !Task.isCancelled { viewModel.clearConnectionMessage() }
             }
@@ -124,24 +134,27 @@ public struct ConnectAIView: View {
     }
 
     private func consentActions(_ request: PendingOAuthConsentDTO) -> some View {
-        let blocked = request.scopes.isEmpty || !AllowedAgentScope.forbiddenScopes(in: request.scopes).isEmpty
         return VStack(alignment: .leading, spacing: 18) {
             AppPermissionList(scopes: request.scopes)
-            if blocked {
-                PostkeyBanner(.error, title: "Unsupported permissions", message: "This request can’t be approved.")
-            } else {
-                TimelineView(.periodic(from: .now, by: 1)) { context in
-                    if Int64(context.date.timeIntervalSince1970) >= request.expiresAt {
-                        PostkeyBanner(.warning, title: "Request expired", message: "Start a new connection in your app.")
-                    } else {
-                        PostkeyPrimaryButton("Allow access", icon: "link") {
-                            Task { await viewModel.decideConsent(request, approve: true) }
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                if Int64(context.date.timeIntervalSince1970) >= request.expiresAt {
+                    PostkeyBanner(.warning, title: "Request expired", message: "Start a new connection in your app.")
+                    PostkeySecondaryButton("Scan a new code", icon: "qrcode.viewfinder") { scanning = true }
+                } else {
+                    VStack(spacing: 12) {
+                        if let reason = OAuthConsentViewModel.approvalIssue(request, now: context.date) {
+                            PostkeyBanner(.error, title: "Can’t allow access", message: reason)
+                        } else {
+                            RequestExpiryLabel(expires: request.expiresAt, now: context.date)
+                            PostkeyPrimaryButton("Allow access", icon: "link") {
+                                Task { await viewModel.decideConsent(request, approve: true) }
+                            }
+                        }
+                        PostkeySecondaryButton("Deny access", foreground: PostkeyTheme.coral) {
+                            Task { await viewModel.decideConsent(request, approve: false) }
                         }
                     }
                 }
-            }
-            PostkeySecondaryButton("Deny access", foreground: PostkeyTheme.coral) {
-                Task { await viewModel.decideConsent(request, approve: false) }
             }
         }.disabled(viewModel.isBusy)
     }
@@ -150,6 +163,9 @@ public struct ConnectAIView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Connected apps").font(.title2.weight(.semibold)).tracking(-0.5)
                 .accessibilityAddTraits(.isHeader)
+            if let walletAddress {
+                AppWalletAddress(address: walletAddress)
+            }
             PostkeyCard(padding: 16) {
                 ForEach(tokens) { token in
                     if token.id != tokens.first?.id { Divider() }
@@ -170,7 +186,7 @@ public struct ConnectAIView: View {
                 }
                 Button("Revoke access", role: .destructive) { revoke = token }
                     .font(.body.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
-            }.padding(.top, 10)
+            }.padding(.top, 10).disabled(viewModel.isBusy)
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: token.tokenType == "static" ? "key.fill" : "square.stack.3d.up.fill")

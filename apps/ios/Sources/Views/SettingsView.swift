@@ -5,6 +5,7 @@ import UserNotifications
 public struct SettingsView: View {
     public let container: AppContainer
     public var freezeVM: PanicFreezeViewModel?
+    @Environment(\.ledgerProfile) private var profile
     @State private var historyVM: HistoryRecoveryViewModel
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
@@ -19,7 +20,7 @@ public struct SettingsView: View {
     public var body: some View {
         NavigationStack {
             AdaptiveColumns {
-                profile
+                profileHeader
                 walletSettings
             } detail: {
                 connectionSettings
@@ -34,7 +35,7 @@ public struct SettingsView: View {
         }
     }
 
-    @ViewBuilder private var profile: some View {
+    @ViewBuilder private var profileHeader: some View {
         if let pocket = container.policyStore.pocketConfig {
             NavigationLink {
                 ReceiveView(container: container)
@@ -72,6 +73,20 @@ public struct SettingsView: View {
     private var walletSettings: some View {
         section("Protection") {
             NavigationLink {
+                SpendingLimitsView(container: container)
+            } label: {
+                row("Spending limits", icon: "gauge.with.dots.needle.33percent", detail: "Daily total and fees on this iPhone")
+            }
+            separator
+            if container.policyStore.pocketConfig?.ledgerChainID != nil {
+                NavigationLink {
+                    LedgerWalletView(container: container)
+                } label: {
+                    row("Ledger controls", icon: "key.fill", detail: "On-chain limits, expiry and recovery")
+                }
+                separator
+            }
+            NavigationLink {
                 WalletBackupView(viewModel: historyVM)
             } label: {
                 let wallet = container.policyStore.pocketConfig
@@ -96,7 +111,18 @@ public struct SettingsView: View {
         }
     }
 
-    private var connectionSettings: some View {
+    @ViewBuilder private var connectionSettings: some View {
+        section("Wallets") {
+            if let profile {
+                Button {
+                    if profile.isSecondary { profile.switchToPrimary() } else { profile.switchToLedger() }
+                } label: {
+                    row(profile.isSecondary ? "Open original profile" :
+                            (profile.hasLedger ? "Open Ledger wallet" : "Set up a Ledger wallet"),
+                        icon: "arrow.left.arrow.right", detail: "Separate balances and app connections")
+                }.buttonStyle(.plain).disabled(container.isProcessingApproval)
+            }
+        }
         section("Apps and people") {
             NavigationLink {
                 PairingScannerView(viewModel: PairingViewModel(container: container))
@@ -374,7 +400,9 @@ public struct SecurityDetailsView: View {
                         detailRow("Wallet type", pocket.pocketMode.displayName)
                         detailRow("How keys are protected", pocket.pocketMode.hardwareGuaranteeSummary)
                     }
-                    detailRow("Spending key", "Secure Enclave · biometryCurrentSet")
+                    detailRow("Spending key", container.policyStore.pocketConfig?.pocketMode == .standardEOA
+                              ? "Encrypted on this phone. The Secure Enclave unlocks it for signing."
+                              : "Signs inside the Secure Enclave. The private key cannot be exported.")
                     detailRow("Device keys", "AfterFirstUnlockThisDeviceOnly")
                     if container.policyStore.pocketConfig?.pocketMode == .standardEOA {
                         detailRow("Backup encryption", "Argon2id (m=64 MiB, t=3, p=4, parameters bound in AAD)")

@@ -140,6 +140,7 @@ public final class HistoryRecoveryViewModel {
 
     public func performOfflineRestore() async {
         guard !isBusy else { return }
+        let previous = container.policyStore.pocketConfig
         errorMessage = nil
         statusMessage = nil
         let kit = offlineRestoreKitInput
@@ -166,7 +167,7 @@ public final class HistoryRecoveryViewModel {
                     passphrase: passphrase
                 )
             }.value
-            if container.policyStore.savePocketConfiguration(restored) {
+            if try container.commitStandardWallet(restored, replacing: previous) {
                 container.inboxService.resetForWalletChange()
                 container.authLog.resetWorkerHeadForWalletChange()
                 workerEvents = []
@@ -180,6 +181,8 @@ public final class HistoryRecoveryViewModel {
                 summary: "Restored wallet \(restored.pocketAddress) offline and updated biometric protection"
             )
             statusMessage = "Wallet restored and protected with \(container.biometricRecovery.biometryDisplayName)."
+        } catch let error as WalletCommitError {
+            errorMessage = error.localizedDescription
         } catch {
             errorMessage = "Couldn't unlock that backup file. Double-check your backup password and try again."
         }

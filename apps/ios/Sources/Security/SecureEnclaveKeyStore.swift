@@ -104,6 +104,9 @@ public protocol SpendingKeyStoreProtocol: Sendable {
     func unwrapVaultKeyWithFreshBiometry(_ wrappedKek: Data, localizedReason: String) throws -> Data
     func storeSealedStandardVaultBlob(_ blob: Data, wrappedKek: Data) throws
     func loadSealedStandardVault() throws -> (sealedBlob: Data, wrappedKek: Data)
+    func stageStandardVault(_ blob: Data, rawKek32: Data) throws -> UUID
+    func selectStandardVault(_ id: UUID?)
+    func removeStandardVault(_ id: UUID?)
 
     // Option A (Smart Pocket): Non-extractable Secure Enclave P-256 signing key
     func createSmartPocketP256Key() throws -> Data // Returns 64-byte raw public key (x || y)
@@ -131,7 +134,20 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     public static let standardSealedBlobAccount = "org.postkey.spending.eoa.sealed-vault.v1"
     public static let smartP256TokenAccount = "org.postkey.spending.smart.se-p256-token.v1"
     public static let smartP256PubKeyAccount = "org.postkey.spending.smart.se-p256-pubkey.v1"
-    private static let keychainService = "org.postkey.wallet.spending"
+    private static let ledgerRecordAccount = "org.postkey.spending.ledger.p256.v2"
+    private let ledgerProfile: Bool
+    let keychainService: String
+    private let selectionLock = NSLock()
+    private var standardVaultID: UUID?
+    private var selectedID: UUID? { selectionLock.withLock { standardVaultID } }
+    var wrappingTag: String { scoped(Self.standardSeTag, id: selectedID) }
+
+    // Keep the two halves of setup in a single add-only Keychain transaction.
+    // Reading the public part never needs to prompt for a signature.
+    private struct LedgerKeyRecord: Codable {
+        var opaqueToken: Data
+        var publicKey: Data
+    }
 
     /// Exact mandated ECIES algorithm from DESIGN.md §3.1.
     public let eciesAlgorithm: SecKeyAlgorithm = .eciesEncryptionCofactorVariableIVX963SHA256AESGCM
@@ -139,7 +155,12 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
 
     private let invalidationObserver: @Sendable (SecurityError) -> Void
 
-    public init(invalidationObserver: @escaping @Sendable (SecurityError) -> Void = { _ in }) {
+    public init(ledgerProfile: Bool = false,
+                standardVaultID: UUID? = nil,
+                invalidationObserver: @escaping @Sendable (SecurityError) -> Void = { _ in }) {
+        self.ledgerProfile = ledgerProfile
+        keychainService = ledgerProfile ? "org.postkey.wallet.spending.ledger.v2" : "org.postkey.wallet.spending"
+        self.standardVaultID = standardVaultID
         self.invalidationObserver = invalidationObserver
     }
 
@@ -155,15 +176,50 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
 
     // MARK: Option B — Standard Pocket SE-ECIES Wrapper
 
+    private func scoped(_ name: String, id: UUID?) -> String {
+        let prefix = ledgerProfile ? name + ".ledger.v2" : name
+        return id.map { prefix + "." + $0.uuidString } ?? prefix
+    }
+
+    /// Write a new key and both ciphertexts under a unique generation. A failed
+    /// wrap, Keychain write or interrupted setup leaves the live vault intact.
+    public func stageStandardVault(_ blob: Data, rawKek32: Data) throws -> UUID {
+        guard !ledgerProfile else { throw LedgerProfileError.ledgerOnly }
+        let id = UUID()
+        let stage = SecureEnclaveSpendingKeyStore(standardVaultID: id)
+        do {
+            try stage.createStandardPocketWrappingKey()
+            let wrapped = try stage.wrapVaultKeyWithSecureEnclave(rawKek32)
+            try stage.storeSealedStandardVaultBlob(blob, wrappedKek: wrapped)
+            let saved = try stage.loadSealedStandardVault()
+            guard saved.sealedBlob == blob, saved.wrappedKek == wrapped else {
+                throw SecurityError.keychainOperationFailed(errSecDecode)
+            }
+            return id
+        } catch {
+            removeStandardVault(id)
+            throw error
+        }
+    }
+
+    public func selectStandardVault(_ id: UUID?) {
+        selectionLock.withLock { standardVaultID = id }
+    }
+
+    public func removeStandardVault(_ id: UUID?) {
+        guard !ledgerProfile, selectedID != id else { return }
+        deleteSecKey(tag: scoped(Self.standardSeTag, id: id))
+        deleteKeychainItem(account: scoped(Self.standardSealedBlobAccount, id: id))
+        deleteKeychainItem(account: scoped(Self.standardWrappedKekAccount, id: id))
+    }
+
     public func createStandardPocketWrappingKey() throws {
+        guard !ledgerProfile else { throw LedgerProfileError.ledgerOnly }
         guard SecureEnclave.isAvailable else {
             throw SecurityError.secureEnclaveUnavailable
         }
-        // Delete any stale wrapper key before generating a fresh SE keypair.
-        deleteSecKey(tag: Self.standardSeTag)
-
         let accessControl = try KeyDomain.spendingKey.makeSpendingAccessControl()
-        let tagData = Data(Self.standardSeTag.utf8)
+        let tagData = Data(wrappingTag.utf8)
 
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
@@ -244,19 +300,31 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     }
 
     public func storeSealedStandardVaultBlob(_ blob: Data, wrappedKek: Data) throws {
-        try storeKeychainData(blob, account: Self.standardSealedBlobAccount)
-        try storeKeychainData(wrappedKek, account: Self.standardWrappedKekAccount)
+        guard !ledgerProfile else { throw LedgerProfileError.ledgerOnly }
+        let id = selectedID
+        try storeKeychainData(blob, account: scoped(Self.standardSealedBlobAccount, id: id), replace: false)
+        try storeKeychainData(wrappedKek, account: scoped(Self.standardWrappedKekAccount, id: id), replace: false)
     }
 
     public func loadSealedStandardVault() throws -> (sealedBlob: Data, wrappedKek: Data) {
-        let blob = try readKeychainData(account: Self.standardSealedBlobAccount)
-        let wrapped = try readKeychainData(account: Self.standardWrappedKekAccount)
+        let id = selectedID
+        let blob = try readKeychainData(account: scoped(Self.standardSealedBlobAccount, id: id))
+        let wrapped = try readKeychainData(account: scoped(Self.standardWrappedKekAccount, id: id))
         return (blob, wrapped)
     }
 
     // MARK: Option A — Smart Pocket Non-Extractable Secure Enclave P-256
 
     public func createSmartPocketP256Key() throws -> Data {
+        if ledgerProfile {
+            do {
+                // A previous attempt may have stopped between key generation
+                // and saving the public wallet configuration.
+                return try readLedgerKey().publicKey
+            } catch SecurityError.spendingKeyNotInitialized {
+                // Generate only when this profile has no key.
+            }
+        }
         guard SecureEnclave.isAvailable else {
             throw SecurityError.secureEnclaveUnavailable
         }
@@ -270,14 +338,34 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
             authenticationContext: freshContext
         )
         // Persist ONLY the Secure Enclave opaque hardware key token (`dataRepresentation`), NEVER raw key bytes.
-        try storeKeychainData(privateKey.dataRepresentation, account: Self.smartP256TokenAccount)
         let pubRaw64 = privateKey.publicKey.rawRepresentation
-        try storeKeychainData(pubRaw64, account: Self.smartP256PubKeyAccount)
+        if ledgerProfile {
+            let record = LedgerKeyRecord(opaqueToken: privateKey.dataRepresentation, publicKey: pubRaw64)
+            try storeKeychainData(JSONEncoder().encode(record), account: Self.ledgerRecordAccount, replace: false)
+        } else {
+            try storeKeychainData(privateKey.dataRepresentation, account: Self.smartP256TokenAccount)
+            try storeKeychainData(pubRaw64, account: Self.smartP256PubKeyAccount)
+        }
         return pubRaw64
     }
 
+    private func readLedgerKey() throws -> LedgerKeyRecord {
+        let data = try readKeychainData(account: Self.ledgerRecordAccount)
+        let key = try JSONDecoder().decode(LedgerKeyRecord.self, from: data)
+        guard !key.opaqueToken.isEmpty, key.publicKey.count == 64 else {
+            throw SecurityError.keychainOperationFailed(errSecDecode)
+        }
+        return key
+    }
+
+    private func smartPocketToken() throws -> Data {
+        if ledgerProfile { return try readLedgerKey().opaqueToken }
+        return try readKeychainData(account: Self.smartP256TokenAccount)
+    }
+
     public func loadSmartPocketP256PublicKey() throws -> Data {
-        try readKeychainData(account: Self.smartP256PubKeyAccount)
+        if ledgerProfile { return try readLedgerKey().publicKey }
+        return try readKeychainData(account: Self.smartP256PubKeyAccount)
     }
 
     /// Signs a pre-hashed 32-byte digest (e.g., ERC-4337 `userOpHash`) directly inside Secure Enclave
@@ -286,7 +374,7 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
         guard digest32.count == 32 else {
             throw SecurityError.invalidDigestLength(expected: 32, actual: digest32.count)
         }
-        let token = try readKeychainData(account: Self.smartP256TokenAccount)
+        let token = try smartPocketToken()
         let freshContext = Self.makeFreshBiometricContext(localizedReason: localizedReason)
         do {
             let privateKey = try SecureEnclave.P256.Signing.PrivateKey(
@@ -307,7 +395,7 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
 
     /// Signs an arbitrary message with SHA-256 + ECDSA inside Secure Enclave (used for `p256_sha256` pairing PoP).
     public func signSmartPocketMessageSHA256(_ message: Data, localizedReason: String) throws -> P256RawSignature {
-        let token = try readKeychainData(account: Self.smartP256TokenAccount)
+        let token = try smartPocketToken()
         let freshContext = Self.makeFreshBiometricContext(localizedReason: localizedReason)
         do {
             let privateKey = try SecureEnclave.P256.Signing.PrivateKey(
@@ -332,14 +420,18 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
         case .standardEOA:
             return (try? loadSealedStandardVault()) != nil
         case .smartAccountP256:
-            return (try? readKeychainData(account: Self.smartP256TokenAccount)) != nil
+            return (try? smartPocketToken()) != nil
         }
     }
 
     public func deleteAllSpendingKeys() throws {
-        deleteSecKey(tag: Self.standardSeTag)
-        deleteKeychainItem(account: Self.standardWrappedKekAccount)
-        deleteKeychainItem(account: Self.standardSealedBlobAccount)
+        // This API only services standard backup restore and abandoned
+        // onboarding. An active Ledger owner must be recovered via the Ledger.
+        guard !ledgerProfile else { throw LedgerProfileError.ledgerOnly }
+        let id = selectedID
+        deleteSecKey(tag: scoped(Self.standardSeTag, id: id))
+        deleteKeychainItem(account: scoped(Self.standardWrappedKekAccount, id: id))
+        deleteKeychainItem(account: scoped(Self.standardSealedBlobAccount, id: id))
         deleteKeychainItem(account: Self.smartP256TokenAccount)
         deleteKeychainItem(account: Self.smartP256PubKeyAccount)
     }
@@ -347,7 +439,7 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     private func loadStandardWrappingSecKey(context: LAContext?) throws -> SecKey {
         var query: [String: Any] = [
             kSecClass as String: kSecClassKey,
-            kSecAttrApplicationTag as String: Data(Self.standardSeTag.utf8),
+            kSecAttrApplicationTag as String: Data(wrappingTag.utf8),
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecReturnRef as String: true
         ]
@@ -377,16 +469,21 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
         SecItemDelete(query as CFDictionary)
     }
 
-    private func storeKeychainData(_ data: Data, account: String) throws {
-        deleteKeychainItem(account: account)
-        let query: [String: Any] = [
+    private func storeKeychainData(_ data: Data, account: String, replace: Bool = true) throws {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
+            kSecAttrService as String: keychainService,
             kSecAttrAccount as String: account,
-            kSecAttrAccessible as String: KeyDomain.spendingKey.keychainAccessibility,
-            kSecAttrSynchronizable as String: kCFBooleanFalse!,
-            kSecValueData as String: data
+            kSecAttrSynchronizable as String: kCFBooleanFalse!
         ]
+        if replace {
+            let change = [kSecValueData as String: data]
+            let status = SecItemUpdate(query as CFDictionary, change as CFDictionary)
+            if status == errSecSuccess { return }
+            guard status == errSecItemNotFound else { throw SecurityError.keychainOperationFailed(status) }
+        }
+        query[kSecAttrAccessible as String] = KeyDomain.spendingKey.keychainAccessibility
+        query[kSecValueData as String] = data
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
             throw SecurityError.keychainOperationFailed(status)
@@ -396,7 +493,7 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     private func readKeychainData(account: String) throws -> Data {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
+            kSecAttrService as String: keychainService,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kCFBooleanFalse!,
             kSecReturnData as String: true,
@@ -416,7 +513,7 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     private func deleteKeychainItem(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.keychainService,
+            kSecAttrService as String: keychainService,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kCFBooleanFalse!
         ]

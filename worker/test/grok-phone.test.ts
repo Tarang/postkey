@@ -189,6 +189,47 @@ it("discovers the connector and shows one stable browser QR and six digits witho
   }
 });
 
+it.each(["GET", "POST"])("keeps a single QR when a browser reloads the first %s page or returns from Postkey", async method => {
+  const { url, state } = authorization();
+  const start = await workerFetch(env, method === "GET" ? url : "/oauth/authorize", {
+    method,
+    headers: {
+      accept: "text/html",
+      "sec-fetch-mode": "navigate",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    ...(method === "POST" ? { body: new URL(url, origin).searchParams.toString() } : {}),
+  });
+  expect(start.status).toBe(303);
+  const poll = start.headers.get("location")!;
+  expect(poll).toMatch(/^\/oauth\/authorize\/poll\?consent_id=lnk_[a-f0-9]{32}$/);
+  expect(poll).not.toContain(state);
+  const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
+  const noCookie = await browser(poll);
+  expect(noCookie.status).toBe(401);
+  expect(await noCookie.text()).toContain("original browser tab");
+  const first = await (await browser(poll, cookie)).text();
+  const paused = await (await browser(poll + "&paused=1", cookie)).text();
+  const resumed = await (await browser(poll, cookie)).text();
+  const qr = first.match(/<div class="qr">\s*<svg[^>]+>[\s\S]*?<\/svg>/)?.[0];
+  const code = first.match(/<code>\d{6}<\/code>/)?.[0];
+  expect(qr).toBeDefined();
+  expect(code).toBeDefined();
+  expect(first).toContain("5 min left");
+  expect(paused).not.toContain("min left");
+  expect(paused).not.toContain('http-equiv="refresh"');
+  for (const page of [paused, resumed]) {
+    expect(page).toContain(qr);
+    expect(page).toContain(code);
+  }
+  await runInDurableObject(getCoordinatorStub(env), async (_instance, coordinator) => {
+    const count = coordinator.storage.sql.exec<{ n: number }>(
+      "SELECT COUNT(*) AS n FROM wallet_links WHERE state = ?", state
+    ).one();
+    expect(count.n).toBe(1);
+  });
+});
+
 it("retires an expired QR in the browser and rejects it on new and connected phones", async () => {
   const first = await openLink();
   const phone = await scan(first);
@@ -210,6 +251,33 @@ it("retires an expired QR in the browser and rejects it on new and connected pho
   expect(retry.status).toBe(410);
   expect(await retry.json()).toMatchObject({ error: { code: "LINK_EXPIRED" } });
   expect((await inbox(phone)).pending_consents).toMatchObject([first.consent]);
+});
+
+it("lets someone who cancelled the first review start again without granting the old request", async () => {
+  const cancelled = await openLink();
+  const phone = createTestDevice("eoa");
+  await expect(pairUsingCode(env, cancelled.pairing, phone, () => {
+    // Close the iPhone review before the phone signs its wallet proof.
+    throw new Error("Cancelled on phone");
+  })).rejects.toThrow("Cancelled on phone");
+  const check = async () => {
+    const pending = await browser(cancelled.poll_url + "&paused=1", cancelled.cookie);
+    expect(pending.status).toBe(200);
+    const page = await pending.text();
+    expect(page).toContain("restart the connection");
+    expect(page).toContain(cancelled.consent.verification_code);
+    expect(page).not.toContain('class="qr"');
+    expect(page).not.toContain('http-equiv="refresh"');
+  };
+  await check();
+  const replacement = await openLink();
+  expect(replacement.consent.consent_id).not.toBe(cancelled.consent.consent_id);
+  await pairUsingCode(env, replacement.pairing, phone);
+  expect((await inbox(phone)).pending_consents).toMatchObject([replacement.consent]);
+  expect(await tokens(phone)).toEqual([]);
+  await approve(phone, replacement);
+  expect(await tokens(phone)).toHaveLength(1);
+  await check();
 });
 
 it("requires the signed wallet route to match the phone’s selected wallet", async () => {

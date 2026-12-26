@@ -4,6 +4,7 @@ import { bytesToHex, sha256, utf8ToBytes } from "../crypto/encoding.js";
 import {
   encodeErc20TransferCalldata,
   EOA_MIN_SWAP_GAS,
+  LEDGER_TRANSFER_CALL_GAS,
   requirePinnedSwapGuardAddress,
   SMART_ACCOUNT_MIN_SWAP_CALL_GAS,
   SMART_ACCOUNT_MIN_TRANSFER_CALL_GAS,
@@ -13,6 +14,7 @@ import {
 import { getCoordinatorStub } from "../do/coordinator.js";
 import { inspectTarget } from "../providers/inspect.js";
 import { EvmRpcClient, getRpcUrlForChain, mapWithConcurrency } from "../providers/rpc.js";
+import { checkLedgerTransfer, ledgerForTransfer, readLedgerNonce, type PocketBinding } from "../providers/ledger.js";
 import { fetchZeroXExactInputQuote } from "../providers/zerox.js";
 import {
   abbreviateAddress,
@@ -45,22 +47,18 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-export async function getCoordinatorLocalState(env: Env): Promise<{
+interface CoordinatorState {
   frozen: boolean;
   freeze_reason: string | null;
   external_vault_address: string | null;
   address_book: Record<string, string>;
-  pocket: { pocket_id: string; pocket_address: string; pocket_mode: "eoa" | "smart_account" } | null;
-}> {
+  pocket: (PocketBinding & { pocket_id: string }) | null;
+}
+
+export async function getCoordinatorLocalState(env: Env): Promise<CoordinatorState> {
   const stub = getCoordinatorStub(env);
   const resp = await stub.fetch("http://do/internal/state");
-  return (await resp.json()) as {
-    frozen: boolean;
-    freeze_reason: string | null;
-    external_vault_address: string | null;
-    address_book: Record<string, string>;
-    pocket: { pocket_id: string; pocket_address: string; pocket_mode: "eoa" | "smart_account" } | null;
-  };
+  return resp.json<CoordinatorState>();
 }
 
 // The original CLI decodes both amount fields as strings and prints balance
@@ -224,8 +222,8 @@ export async function buildQuoteAndPersist(
   }
 
   const chain = resolveChain(String(body["chain"] ?? ""));
+  const ledger = ledgerForTransfer(env, state.pocket, chain.chain_id, actionRaw);
   const rpc = params.rpcClient ?? new EvmRpcClient({ fetchImpl: params.fetchImpl });
-  const fees = await rpc.estimateFees(getRpcUrlForChain(env, chain), chain.chain_id);
   const nativeToken = resolveCanonicalToken(chain.chain_id, chain.native_asset_id);
 
   let intent: SupportedIntent;
@@ -246,6 +244,9 @@ export async function buildQuoteAndPersist(
       );
     }
     const token = resolveCanonicalToken(chain.chain_id, tokenInput);
+    if (ledger && token.contract?.toLowerCase() !== ledger.usdc) {
+      throw new PostkeyError(400, "LEDGER_USDC_ONLY", "Choose native USDC for this Ledger wallet.");
+    }
     const recipient = normalizeEvmAddress(String(body["recipient"] ?? body["to"] ?? ""));
 
     let amountAtomic: bigint;
@@ -260,9 +261,13 @@ export async function buildQuoteAndPersist(
       );
     }
 
+    const fees = await rpc.estimateFees(getRpcUrlForChain(env, chain), chain.chain_id);
+    const preflight = ledger && await checkLedgerTransfer(env, rpc, state.pocket, ledger, {
+      contract: token.contract, recipient, amount: amountAtomic, maxFeePerGas: fees.maxFeePerGas,
+    });
     const isSmartAccount = state.pocket.pocket_mode === "smart_account";
     const callGasLimit = isSmartAccount
-      ? SMART_ACCOUNT_MIN_TRANSFER_CALL_GAS
+      ? (ledger ? LEDGER_TRANSFER_CALL_GAS : SMART_ACCOUNT_MIN_TRANSFER_CALL_GAS)
       : token.contract
         ? 75_000n
         : 21_000n;
@@ -317,6 +322,7 @@ export async function buildQuoteAndPersist(
       };
       execution = {
         to: token.contract.toLowerCase(),
+        ...(preflight ? { ledger: preflight } : {}),
         data: `0x${bytesToHex(encodeErc20TransferCalldata(recipient, amountAtomic))}`,
         value: "0",
         gas_limit: gasLimit.toString(),
@@ -386,6 +392,7 @@ export async function buildQuoteAndPersist(
         : 50;
     const deadline = Math.floor(Date.now() / 1000) + 300;
 
+    const fees = await rpc.estimateFees(getRpcUrlForChain(env, chain), chain.chain_id);
     const swapQuote = await fetchZeroXExactInputQuote(
       env,
       {
@@ -475,6 +482,7 @@ export async function buildQuoteAndPersist(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       client_id: clientId,
+      pocket_id: state.pocket.pocket_id,
       idempotency_key: idempotencyKey,
       request_hash: requestHash,
       intent,
@@ -492,21 +500,21 @@ export async function fetchPendingNonceHintForQuote(
   rpcClient = new EvmRpcClient()
 ): Promise<number> {
   if (!quoteId) return 0;
+  const stub = getCoordinatorStub(env);
+  const metaResp = await stub.fetch(
+    `http://do/internal/quotes/meta?quote_id=${encodeURIComponent(quoteId)}`
+  );
+  if (!metaResp.ok) throw new PostkeyError(503, "QUOTE_UNAVAILABLE", "Could not read the quote. Try again.");
+  const meta = await metaResp.json<
+    Pick<PocketBinding, "pocket_address" | "pocket_mode" | "factory_address"> & { found: boolean; chain_id: number }
+  >();
+  if (!meta.found) return 0;
+  const chain = resolveChain(meta.chain_id);
+  const rpcUrl = getRpcUrlForChain(env, chain);
+  if (ledgerForTransfer(env, meta, chain.chain_id, "transfer")) {
+    return readLedgerNonce(rpcClient, rpcUrl, chain.chain_id, meta.pocket_address);
+  }
   try {
-    const stub = getCoordinatorStub(env);
-    const metaResp = await stub.fetch(
-      `http://do/internal/quotes/meta?quote_id=${encodeURIComponent(quoteId)}`
-    );
-    if (!metaResp.ok) return 0;
-    const meta = (await metaResp.json()) as {
-      found: boolean;
-      chain_id?: number;
-      pocket_address?: string;
-      pocket_mode?: "eoa" | "smart_account";
-    };
-    if (!meta.found || !meta.chain_id || !meta.pocket_address) return 0;
-    const chain = resolveChain(meta.chain_id);
-    const rpcUrl = getRpcUrlForChain(env, chain);
     const nonce =
       meta.pocket_mode === "smart_account"
         ? await rpcClient.getEntryPointV07Nonce(rpcUrl, meta.pocket_address)

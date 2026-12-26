@@ -29,6 +29,7 @@ public final class PairingViewModel {
     public var isBusy: Bool = false
     public private(set) var linkedApp: PendingOAuthConsentDTO?
     public var biometryName: String { container.biometricRecovery.biometryDisplayName }
+    public var walletAddress: String? { container.policyStore.pocketConfig?.pocketAddress }
 
     public var pendingLink: PendingOAuthConsentDTO? {
         switch step {
@@ -39,10 +40,12 @@ public final class PairingViewModel {
     }
 
     private let container: AppContainer
+    private let consents: OAuthConsentViewModel
     private var reviewWorker: PairedWorkerConfig?
 
-    public init(container: AppContainer, scanForLink: Bool = true) {
+    public init(container: AppContainer, scanForLink: Bool = true, consents: OAuthConsentViewModel? = nil) {
         self.container = container
+        self.consents = consents ?? OAuthConsentViewModel(container: container)
         if !scanForLink, let worker = container.policyStore.pairedWorker {
             step = .paired(worker)
         }
@@ -57,23 +60,12 @@ public final class PairingViewModel {
     /// Only present permissions that this phone can actually approve. An app
     /// name, even a recognizable one, is never used to validate a connection.
     private func validateLink(_ consent: PendingOAuthConsentDTO?, nonce: String) -> Bool {
-        guard let consent, consent.consentId == nonce,
-              let code = consent.verificationCode,
-              code.utf8.count == 6, code.utf8.allSatisfy({ (48...57).contains($0) }),
-              !consent.clientId.isEmpty, !consent.clientName.isEmpty,
-              let uri = URL(string: consent.redirectUri),
-              let scheme = uri.scheme?.lowercased(), let host = uri.host?.lowercased(), !host.isEmpty,
-              uri.user == nil, uri.password == nil, uri.fragment == nil,
-              scheme == "https" || (scheme == "http" && (host == "127.0.0.1" || host == "localhost")) else {
+        guard let consent, consent.consentId == nonce, nonce.hasPrefix("lnk_") else {
             errorMessage = "Couldn’t verify this connection. Start again from the app you trust."
             return false
         }
-        guard !consent.scopes.isEmpty, AllowedAgentScope.forbiddenScopes(in: consent.scopes).isEmpty else {
-            errorMessage = "This app requested permissions Postkey can’t grant."
-            return false
-        }
-        guard consent.expiresAt > Int64(Date().timeIntervalSince1970) else {
-            errorMessage = "This request expired. Start again in the app to get a new code."
+        if let issue = OAuthConsentViewModel.approvalIssue(consent) {
+            errorMessage = issue
             return false
         }
         return true
@@ -130,11 +122,29 @@ public final class PairingViewModel {
                     return
                 }
                 let deviceHandle = try container.loadOrInitializeDeviceIdentity()
-                let consent = try await container.workerClient.reviewLink(
-                    pairingNonce: qr.pairingNonce, macKey: qr.macKey,
-                    worker: worker, deviceHandle: deviceHandle
-                )
-                guard container.policyStore.pairedWorker == worker else { throw WorkerAPIError.notPaired }
+                let consent: PendingOAuthConsentDTO
+                do {
+                    consent = try await container.workerClient.reviewLink(
+                        pairingNonce: qr.pairingNonce, macKey: qr.macKey,
+                        worker: worker, deviceHandle: deviceHandle
+                    )
+                } catch WorkerAPIError.httpError(_, "LINK_CLAIMED", _) {
+                    // A network interruption or a closed review can leave the
+                    // request pending. Resume only this phone’s matching inbox
+                    // item without asking the Worker to move the link.
+                    await container.inboxService.refreshNow(deviceHandle: deviceHandle)
+                    guard container.inboxService.lastSyncError == nil,
+                          let existing = consents.pendingConsents.first(where: { $0.consentId == qr.pairingNonce }),
+                          existing.expiresAt == qr.expiresAt else {
+                        errorMessage = "This code was already scanned. Check Apps or start again for a new code."
+                        return
+                    }
+                    consent = existing
+                }
+                guard container.policyStore.pairedWorker == worker, container.policyStore.pocketConfig == pocket else {
+                    throw WorkerAPIError.notPaired
+                }
+                guard !Task.isCancelled else { return }
                 guard validateLink(consent, nonce: qr.pairingNonce) else { return }
                 reviewWorker = worker
                 step = .reviewLink(consent)
@@ -198,6 +208,7 @@ public final class PairingViewModel {
             )
 
             let challengeRes = try await container.workerClient.pairChallenge(workerURL: workerURL, request: challengeReq)
+            guard !Task.isCancelled else { return }
 
             // Verify Worker ID & public key fingerprint match the QR code (prevents MITM / TOFU!)
             guard challengeRes.workerId == qr.workerId, challengeRes.expiresAt == qr.expiresAt else {
@@ -284,6 +295,8 @@ public final class PairingViewModel {
                 errorMessage = "This code was used or expired. Request a new code and scan it again."
             case .httpError(_, "DEVICE_ID_ALREADY_EXISTS", _):
                 errorMessage = "This iPhone is already linked. Check Apps, then start a new connection."
+            case .httpError(_, "CONTRACTS_NOT_CONFIGURED", _), .httpError(_, "UNPINNED_FACTORY_ADDRESS", _):
+                errorMessage = "This wallet’s Ledger setup doesn’t match the Postkey service. Check the configured network and account factory before connecting."
             case .transportError:
                 errorMessage = "Couldn’t reach Postkey. Check your internet connection and try a new code."
             default:
@@ -429,12 +442,10 @@ public final class PairingViewModel {
             return
         }
         // Share the same scope, expiry, callback, signing and audit checks as Apps.
-        let decisions = OAuthConsentViewModel(container: container)
-        await decisions.decideConsent(consent, approve: true)
-        if decisions.errorMessage == nil {
+        if await consents.decideConsent(consent, approve: true) {
             linkedApp = consent
         } else {
-            errorMessage = "Your iPhone is linked. Check Apps for this request. If it’s gone, reconnect from the app."
+            errorMessage = consents.errorMessage ?? "Check Apps for the latest decision on this request."
         }
         reviewWorker = nil
         step = .paired(worker)
@@ -448,10 +459,8 @@ public final class PairingViewModel {
         isBusy = true
         defer { isBusy = false }
         errorMessage = nil
-        let decisions = OAuthConsentViewModel(container: container)
-        await decisions.decideConsent(consent, approve: false)
-        guard decisions.errorMessage == nil else {
-            errorMessage = "Couldn’t send your decision. Check Apps for this request and try again."
+        guard await consents.decideConsent(consent, approve: false) else {
+            errorMessage = consents.errorMessage ?? "Check Apps for the latest decision on this request."
             return false
         }
         reviewWorker = nil

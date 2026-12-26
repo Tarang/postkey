@@ -67,6 +67,8 @@ public struct ApprovalSheetView: View {
         if case .hardBlock(let reasons) = model.policyDecision {
             PostkeyBanner(.error, title: "Postkey blocked this request",
                           message: reasons.map(blockExplanation).joined(separator: "\n"))
+        } else if !viewModel.isProcessing, let issue = viewModel.approvalIssue(model) {
+            PostkeyBanner(.warning, title: "Approval paused", message: issue)
         }
     }
 

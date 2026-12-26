@@ -37,6 +37,10 @@
 	<string>Postkey requires Face ID for every on-chain transaction approval and hardware-protected spending key operation.</string>
 	<key>PostkeyHost</key>
 	<string>$(POSTKEY_HOST)</string>
+	<key>PostkeyLedgerChainID</key>
+	<string>$(POSTKEY_LEDGER_CHAIN_ID)</string>
+	<key>PostkeyLedgerFactory</key>
+	<string>$(POSTKEY_ACCOUNT_FACTORY_V2_ADDRESS)</string>
 	<key>PostkeyWorkerFingerprint</key>
 	<string>$(POSTKEY_WORKER_FINGERPRINT)</string>
 	<key>UIApplicationSceneManifest</key>

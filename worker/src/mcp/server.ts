@@ -736,6 +736,7 @@ async function executeMcpTool(
         expires_in: Number(data["expires_in"] ?? 0),
         poll_after_ms: Number(data["poll_after_ms"] ?? 0),
         tx_hash: typeof data["tx_hash"] === "string" ? data["tx_hash"] : undefined,
+        user_op_hash: typeof data["user_op_hash"] === "string" ? data["user_op_hash"] : undefined,
         explorer_url: typeof data["explorer_url"] === "string" ? data["explorer_url"] : undefined,
       });
       return {

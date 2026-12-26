@@ -49,7 +49,7 @@ public struct HomeDashboardView: View {
                 if phase == .active { await oauthVM.refreshTokens() }
             }
             .navigationDestination(isPresented: $scanning) {
-                PairingScannerView(viewModel: PairingViewModel(container: container))
+                PairingScannerView(viewModel: PairingViewModel(container: container, consents: oauthVM))
             }
             .fullScreenCover(item: $inboxVM.selectedApproval) { model in
                 ApprovalSheetView(viewModel: inboxVM, model: model, biometricRecovery: container.biometricRecovery,

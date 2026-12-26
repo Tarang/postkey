@@ -39,18 +39,31 @@ public protocol DeviceKeyStoreProtocol: Sendable {
 /// - NO biometric gate (allows inbox polling, envelope decrypt, Reject, Agent Mute, and Panic Freeze
 ///   even if Face ID is locked or unavailable, with ZERO access to spending keys!)
 public final class KeychainDeviceKeyStore: DeviceKeyStoreProtocol, Sendable {
-    private static let service = "org.postkey.wallet.device-identity"
+    let service: String
     private static let wrappingKeyAccount = "org.postkey.device.wrapping-key.v1"
     private static let sealedRecordAccount = "org.postkey.device.sealed-identity.v1"
 
     public let kemStorageAttributes: KeychainStorageAttributes = .policy(for: .deviceKem)
     public let authStorageAttributes: KeychainStorageAttributes = .policy(for: .deviceAuth)
 
-    public init() {}
+    public init(ledgerProfile: Bool = false) {
+        service = ledgerProfile ? "org.postkey.wallet.device-identity.ledger.v2" : "org.postkey.wallet.device-identity"
+    }
 
     public func loadOrCreateDeviceWrappingKey32() throws -> Data {
-        if let existing = try? readData(account: Self.wrappingKeyAccount), existing.count == 32 {
+        do {
+            let existing = try readData(account: Self.wrappingKeyAccount)
+            guard existing.count == 32 else { throw SecurityError.keychainOperationFailed(errSecDecode) }
             return existing
+        } catch SecurityError.deviceIdentityNotInitialized {
+            // Never overwrite the only key that can open an existing identity.
+            // Treat a temporary Keychain error as a retry, not first launch.
+            do {
+                _ = try readData(account: Self.sealedRecordAccount)
+                throw SecurityError.keychainOperationFailed(errSecDecode)
+            } catch SecurityError.deviceIdentityNotInitialized {
+                // Both slots are empty. Only this case may generate a key.
+            }
         }
         var raw = Data(count: 32)
         let status = raw.withUnsafeMutableBytes { buf in
@@ -59,7 +72,7 @@ public final class KeychainDeviceKeyStore: DeviceKeyStoreProtocol, Sendable {
         guard status == errSecSuccess else {
             throw SecurityError.keychainOperationFailed(status)
         }
-        try writeData(raw, account: Self.wrappingKeyAccount)
+        try writeData(raw, account: Self.wrappingKeyAccount, replace: false)
         return raw
     }
 
@@ -78,17 +91,21 @@ public final class KeychainDeviceKeyStore: DeviceKeyStoreProtocol, Sendable {
         deleteItem(account: Self.sealedRecordAccount)
     }
 
-    private func writeData(_ data: Data, account: String) throws {
-        deleteItem(account: account)
-        let query: [String: Any] = [
+    private func writeData(_ data: Data, account: String, replace: Bool = true) throws {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
-            // Explicitly AfterFirstUnlockThisDeviceOnly — NEVER backed up, NO biometry gate
-            kSecAttrAccessible as String: KeyDomain.deviceAuth.keychainAccessibility,
-            kSecAttrSynchronizable as String: kCFBooleanFalse!,
-            kSecValueData as String: data
+            kSecAttrSynchronizable as String: kCFBooleanFalse!
         ]
+        if replace {
+            let change = [kSecValueData as String: data]
+            let status = SecItemUpdate(query as CFDictionary, change as CFDictionary)
+            if status == errSecSuccess { return }
+            guard status == errSecItemNotFound else { throw SecurityError.keychainOperationFailed(status) }
+        }
+        query[kSecAttrAccessible as String] = KeyDomain.deviceAuth.keychainAccessibility
+        query[kSecValueData as String] = data
         let status = SecItemAdd(query as CFDictionary, nil)
         guard status == errSecSuccess else {
             throw SecurityError.keychainOperationFailed(status)
@@ -98,7 +115,7 @@ public final class KeychainDeviceKeyStore: DeviceKeyStoreProtocol, Sendable {
     private func readData(account: String) throws -> Data {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kCFBooleanFalse!,
             kSecReturnData as String: true,
@@ -118,7 +135,7 @@ public final class KeychainDeviceKeyStore: DeviceKeyStoreProtocol, Sendable {
     private func deleteItem(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: Self.service,
+            kSecAttrService as String: service,
             kSecAttrAccount as String: account,
             kSecAttrSynchronizable as String: kCFBooleanFalse!
         ]

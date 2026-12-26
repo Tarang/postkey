@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 public struct OnboardingView: View {
     @Bindable public var viewModel: OnboardingViewModel
 
+    @Environment(\.ledgerProfile) private var profile
     @State private var showRestore = false
     @State private var showReset = false
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -17,8 +18,6 @@ public struct OnboardingView: View {
                     welcome
                 case .setupStandardPassword:
                     password
-                case .setupSmartWallet:
-                    ledger
                 case .saveAndVerifyBackup:
                     BackupSetup(viewModel: viewModel) { showReset = true }
                 }
@@ -27,7 +26,7 @@ public struct OnboardingView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar(viewModel.step == .welcome ? .hidden : .visible, for: .navigationBar)
             .toolbar {
-                if viewModel.step == .setupStandardPassword || viewModel.step == .setupSmartWallet {
+                if viewModel.step == .setupStandardPassword {
                     ToolbarItem(placement: .topBarLeading) {
                         BackButton { viewModel.goBack() }
                             .disabled(viewModel.isBusy)
@@ -76,8 +75,8 @@ public struct OnboardingView: View {
                         PostkeyWordmark()
                         Spacer()
                         Menu {
-                            Button { start(.smartAccountP256) } label: {
-                                Label("Create a wallet with Ledger recovery", systemImage: "key")
+                            Button { profile?.switchToLedger() } label: {
+                                Label(profile?.hasLedger == true ? "Open Ledger wallet" : "Set up a Ledger wallet", systemImage: "key")
                             }
                         } label: {
                             Image(systemName: "ellipsis.circle")
@@ -108,7 +107,7 @@ public struct OnboardingView: View {
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     VStack(spacing: 10) {
-                        PostkeyPrimaryButton("Create a new wallet") { start(.standardEOA) }
+                        PostkeyPrimaryButton("Create a new wallet") { viewModel.proceedFromWelcome() }
                         PostkeySecondaryButton("Restore a Postkey backup") {
                             viewModel.errorMessage = nil
                             showRestore = true
@@ -124,11 +123,6 @@ public struct OnboardingView: View {
                 .frame(maxWidth: .infinity, minHeight: horizontal ? pane : 0, alignment: .leading)
             }
         }
-    }
-
-    private func start(_ mode: PocketMode) {
-        viewModel.selectedMode = mode
-        viewModel.proceedFromWelcome()
     }
 
     private var password: some View {
@@ -152,45 +146,6 @@ public struct OnboardingView: View {
         .navigationTitle("New wallet")
     }
 
-    // MARK: - Ledger recovery
-
-    private var ledger: some View {
-        AdaptiveColumns {
-            SetupHeading(
-                icon: "key.fill",
-                title: "A new wallet with Ledger recovery",
-                subtitle: "Your iPhone approves payments. Your Ledger can recover this new wallet. You’ll need a deployed Postkey account factory."
-            )
-        } detail: {
-            PostkeyCard {
-                addressInput("Ledger recovery address", value: $viewModel.ledgerBackupOwnerAddress)
-                Text("Check this Ethereum address on your Ledger. Its owner can recover your wallet.")
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-                Divider()
-                addressInput("Account factory address", value: $viewModel.smartAccountFactoryAddress)
-                Text("Use the contract address from your PostkeyAccountFactory deployment.")
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-            SetupError(title: "Couldn’t create your smart wallet", message: viewModel.errorMessage)
-            PostkeyPrimaryButton("Create smart wallet", icon: "key", isLoading: viewModel.isBusy) {
-                viewModel.createSmartPocket()
-            }
-        }
-        .disabled(viewModel.isBusy)
-        .navigationTitle("Ledger setup")
-    }
-
-    private func addressInput(_ title: String, value: Binding<String>) -> some View {
-        PostkeyInputBox(title) {
-            TextField("0x…", text: value, axis: .vertical)
-                .font(.system(.callout, design: .monospaced))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .accessibilityLabel(title)
-        }
-    }
 }
 
 // Only shown when making a new backup. Restoring an older backup accepts

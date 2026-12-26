@@ -8,6 +8,7 @@ public struct PairingScannerView: View {
     // Keep the verified request mounted across rotations and folds.
     @State private var viewModel: PairingViewModel
     @State private var screenshot: PhotosPickerItem?
+    @State private var confirmCancel = false
     @State private var visible = false
     @State private var cameraDenied = AVCaptureDevice.authorizationStatus(for: .video) == .denied
     @Environment(\.dismiss) private var dismiss
@@ -37,7 +38,7 @@ public struct PairingScannerView: View {
         }
         .navigationTitle(navigationTitle)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationBarBackButtonHidden(viewModel.isBusy)
+        .navigationBarBackButtonHidden(viewModel.isBusy || firstAppLink)
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
         .onAppear { visible = true }
@@ -51,6 +52,22 @@ public struct PairingScannerView: View {
             }
         }
         .sensoryFeedback(.success, trigger: viewModel.linkedApp?.id) { _, id in id != nil }
+        .confirmationDialog("Cancel this connection?", isPresented: $confirmCancel, titleVisibility: .visible) {
+            Button("Cancel connection", role: .destructive) {
+                viewModel.cancelConfirmation()
+                dismiss()
+            }
+            Button("Keep reviewing", role: .cancel) {}
+        } message: {
+            Text("This iPhone won’t be linked. To try again, start a new connection in your app to get a fresh code.")
+        }
+    }
+
+    private var firstAppLink: Bool {
+        if case .awaitingCommitmentConfirmation(_, let challenge, _) = viewModel.step {
+            return challenge.consent != nil
+        }
+        return false
     }
 
     private var navigationTitle: String {
@@ -121,7 +138,10 @@ public struct PairingScannerView: View {
                 PostkeyTheme.ink
                 if visible && phase == .active {
                     CameraQRScannerView(isScanningEnabled: screenshot == nil && !viewModel.isBusy && viewModel.errorMessage == nil) { value in
-                        Task { await viewModel.handleScannedQRString(value) }
+                        Task {
+                            guard visible, phase == .active, screenshot == nil, viewModel.errorMessage == nil else { return }
+                            await viewModel.handleScannedQRString(value)
+                        }
                     }
                 }
                 ScannerCorners()
@@ -140,7 +160,7 @@ public struct PairingScannerView: View {
 
     private func review(_ request: PendingOAuthConsentDTO, firstLink: Bool, expires: Int64) -> some View {
         AdaptiveColumns {
-            AppAccessIdentity(request: request)
+            AppAccessIdentity(request: request, walletAddress: viewModel.walletAddress)
         } detail: {
             AppPermissionList(scopes: request.scopes)
             actions(expires: expires, firstLink: firstLink,
@@ -177,11 +197,13 @@ public struct PairingScannerView: View {
                     PostkeyBanner(.warning, title: "Code expired", message: "Start again in your app to get a new code.")
                     scanAgain
                 } else {
+                    RequestExpiryLabel(expires: expires, now: time.date)
                     PostkeyPrimaryButton(title, icon: firstLink ? biometricIcon : "link", isLoading: viewModel.isBusy) {
                         Task { await viewModel.confirmCommitmentAndActivate() }
                     }
                     PostkeySecondaryButton(firstLink ? "Cancel" : "Deny access", foreground: PostkeyTheme.coral) {
-                        if firstLink { dismiss() }
+                        if firstAppLink { confirmCancel = true }
+                        else if firstLink { dismiss() }
                         else {
                             Task { if await viewModel.denyLink() { dismiss() } }
                         }
@@ -222,7 +244,7 @@ public struct PairingScannerView: View {
                 }
                 .accessibilityHidden(true)
             if let app = viewModel.linkedApp {
-                PostkeyHeading("Access allowed", subtitle: "Return to your browser to finish connecting \(app.appDisplayName).")
+                PostkeyHeading("Access allowed", subtitle: "Return to the original browser tab to finish connecting \(app.appDisplayName). If it’s still waiting, select Check now.")
             } else if let error = viewModel.errorMessage {
                 PostkeyBanner(.warning, title: "Check app access", message: error)
             } else {
@@ -232,6 +254,9 @@ public struct PairingScannerView: View {
             VStack(alignment: .leading, spacing: 14) {
                 Text("In Apps, you can check permissions or disconnect an app at any time.")
                     .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
+                if let address = viewModel.walletAddress {
+                    AppWalletAddress(address: address)
+                }
                 PostkeyPrimaryButton("Go to Apps", icon: "arrow.right") {
                     dismiss()
                     tab.wrappedValue = .connectAI
@@ -239,6 +264,39 @@ public struct PairingScannerView: View {
                 scanAgain
             }
         }
+    }
+}
+
+struct RequestExpiryLabel: View {
+    let expires: Int64
+    let now: Date
+
+    var body: some View {
+        let seconds = max(0, expires - Int64(now.timeIntervalSince1970))
+        let remaining = String(format: "%lld:%02lld", seconds / 60, seconds % 60)
+        Label("Expires in \(remaining)", systemImage: "clock")
+            .monospacedDigit().font(.footnote.weight(.medium))
+            .foregroundStyle(seconds < 60 ? PostkeyTheme.amber : PostkeyTheme.textSecondary)
+            .accessibilityLabel("Expires \(Date(timeIntervalSince1970: TimeInterval(expires)), style: .time)")
+    }
+}
+
+struct AppWalletAddress: View {
+    let address: String
+
+    var body: some View {
+        DisclosureGroup {
+            MiddleHighlightAddressView(address: address, emphasizeMiddle: false).padding(.top, 6)
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Postkey wallet").font(.subheadline.weight(.medium))
+                Text(verbatim: PostkeyAddressPill(address).compactAddress)
+                    .font(.subheadline.monospaced()).foregroundStyle(PostkeyTheme.textSecondary)
+                    .environment(\.layoutDirection, .leftToRight)
+            }
+            .frame(minHeight: 44)
+        }
+        .privacySensitive()
     }
 }
 
@@ -251,6 +309,7 @@ private extension PendingOAuthConsentDTO {
 // Present the same identity and exact return host whether opened from the QR or Apps.
 struct AppAccessIdentity: View {
     let request: PendingOAuthConsentDTO
+    var walletAddress: String?
 
     private func safe(_ text: String) -> String {
         AntiPoisoningAnalyzer.sanitizeUntrustedText(text, maxLength: 512)
@@ -269,6 +328,9 @@ struct AppAccessIdentity: View {
             }
             if let code = request.verificationCode, !code.isEmpty {
                 verificationSlip(safe(code))
+            }
+            if let walletAddress {
+                AppWalletAddress(address: walletAddress)
             }
             VStack(alignment: .leading, spacing: 7) {
                 Text("Returns to").font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)

@@ -25,13 +25,13 @@ function escapeHtml(value: string): string {
 const styles = `
 :root {
   color-scheme: light dark;
-  --canvas: #f4f5fb; --paper: #fff; --ink: #10132a; --muted: #4e546b;
-  --accent: #5046e5; --soft: #edeffb; --line: #dde0ee;
+  --canvas: #f8f7f3; --paper: #fff; --ink: #191917; --muted: #5f5e59;
+  --accent: #b33909; --soft: #fff0e7; --line: #dfdfd9;
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --canvas: #08090f; --paper: #161720; --ink: #f7f8ff; --muted: #b5b9d0;
-    --accent: #b4bdff; --soft: #242637; --line: #313345;
+    --canvas: #10100f; --paper: #1e1e1b; --ink: #faf9f4; --muted: #bbbcb4;
+    --accent: #ff9a62; --soft: #39271f; --line: #393935;
   }
 }
 * { box-sizing: border-box }
@@ -45,34 +45,34 @@ body {
 main {
   position: relative; display: grid; grid-template-columns: 45% 1fr; width: min(100%, 57rem);
   border: 1px solid var(--line); border-radius: 2rem; overflow: hidden;
-  background: var(--paper); box-shadow: 0 1.5rem 4rem #18125c0d;
+  background: var(--paper); box-shadow: 0 1.5rem 4rem #4b210c0d;
 }
 header {
   position: relative; isolation: isolate; color: #fff; padding: 2rem;
   display: flex; flex-direction: column; gap: 1.6rem; align-items: center;
-  background: radial-gradient(ellipse at 90% 20%, #5a4bfa 0%, transparent 68%),
-    linear-gradient(154deg, #2d2591, #0e122e 92%);
+  background: radial-gradient(ellipse at 108% 31%, #99300b 0%, transparent 65%),
+    linear-gradient(154deg, #211f1b, #10100f 92%);
 }
 .contours { position: absolute; inset: 0; z-index: -1; height: 100%; width: 100% }
 .brand {
   display: flex; align-items: center; gap: .55rem; align-self: flex-start;
   font-size: 1.3rem; font-weight: 700; letter-spacing: -.04em;
 }
-.brand svg { width: 1.8rem; height: 1.8rem }
+.brand svg { width: 1.8rem; height: 1.8rem; color: #ff5414 }
 .qr {
   margin: auto 0; width: min(100%, 20rem); background: white; padding: .4rem;
   border-radius: 1.35rem; box-shadow: 0 .65rem 2rem #09091a38;
   forced-color-adjust: none;
 }
 .qr svg { display: block; width: 100%; height: auto; shape-rendering: crispEdges }
-.comparison { text-align: center; color: #e5e6ff; font-size: .91rem; font-weight: 500 }
+.comparison { text-align: center; color: #faf9f4; font-size: .91rem; font-weight: 500 }
 .comparison code {
   display: block; color: #fff; margin: .15rem 0 .35rem;
   font: 620 clamp(1.35rem, 2.4vw, 1.65rem)/1.22 ui-monospace, "SFMono-Regular", monospace;
 }
 .comparison.digits code { font-size: 2.35rem; letter-spacing: .18em; padding-left: .18em }
 time { font-variant-numeric: tabular-nums }
-.expiry { font-size: .825rem; color: #c8ceff }
+.expiry { font-size: .825rem; color: #e6dace }
 .phone { margin: auto 0; width: min(75%, 12rem) }
 article { min-width: 0; align-self: center; padding: clamp(1.6rem, 4vh, 2.8rem) clamp(1.6rem, 4vw, 2.8rem) }
 h1, h2, p, ol, ul { margin: 0 }
@@ -94,7 +94,6 @@ ol li::before {
   display: grid; place-items: center; font-weight: 650; font-size: .92rem;
 }
 strong { font-weight: 650 }
-ol strong { white-space: nowrap }
 .access { margin-top: 1.4rem; border-top: 1px solid var(--line); padding-top: 1.25rem }
 ul { list-style: none; padding-left: 1.45rem; margin: .65rem 0 1rem; font-size: .925rem; color: var(--muted) }
 ul li { position: relative; margin-top: .2rem }
@@ -142,7 +141,7 @@ a:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px }
 // One line per contour. The geometry stays fixed when the browser checks for approval.
 const contours = `<svg class="contours" viewBox="0 0 400 600" preserveAspectRatio="none" fill="none" aria-hidden="true">
   <defs><linearGradient id="wave" x1="0" x2="1" y1="1" y2="0">
-    <stop stop-color="#779dff"/><stop offset=".5" stop-color="#92f5ff"/><stop offset="1" stop-color="#ddd9ff"/>
+    <stop stop-color="#d04318"/><stop offset=".5" stop-color="#ff8659"/><stop offset="1" stop-color="#ffbe45"/>
   </linearGradient></defs>
   <path stroke="url(#wave)" stroke-width=".9" opacity=".74" d="${Array.from({ length: 40 }, (_, i) =>
     `M-5 ${457 - 7 * i} C96 ${270 - 7 * i} 141 ${589 - 9 * i} 244 ${368 - 7 * i} S366 ${63 + 4 * i} 405 ${98 + 6 * i}`
@@ -150,16 +149,16 @@ const contours = `<svg class="contours" viewBox="0 0 400 600" preserveAspectRati
 </svg>`;
 
 const brand = `<div class="brand">
-  <svg viewBox="0 0 32 32" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="4.2" stroke-linecap="round">
-    <path d="M13 13l7-7a5 5 0 0 1 7 7l-7 7M19 19l-7 7a5 5 0 0 1-7-7l7-7M12 20l8-8"/>
+  <svg viewBox="0 0 32 32" aria-hidden="true" fill="currentColor">
+    <path d="M5 30V14C5 7 9.5 2 16.5 2S28 7 28 13.5 23.2 25 16.5 25H14v-6.2h2.5a5.25 5.25 0 1 0-5-5.3V26Z"/>
   </svg>Postkey
 </div>`;
 
 const phone = `<svg class="phone" viewBox="0 0 160 185" fill="none" aria-hidden="true">
   <g stroke-linecap="round" stroke-linejoin="round">
-    <rect x="32" y="7" rx="18" width="96" height="171" fill="#14143d" stroke="#b4bdff" stroke-width="4"/>
-    <path d="M69 19h22M65 166h30" stroke="#b4bdff" stroke-width="4"/>
-    <circle cx="80" cy="92" r="29" fill="#5046e5"/>
+    <rect x="32" y="7" rx="18" width="96" height="171" fill="#191917" stroke="#faf9f4" stroke-width="4"/>
+    <path d="M69 19h22M65 166h30" stroke="#faf9f4" stroke-width="4"/>
+    <circle cx="80" cy="92" r="29" fill="#b33909"/>
     <path d="M80 75v17l12 7" stroke="white" stroke-width="4"/>
   </g>
 </svg>`;
@@ -218,35 +217,39 @@ ${refresh ? `<meta http-equiv="refresh" content="3;url=${escapeHtml(refresh)}">`
 
 function requestPage(
   app: AppIdentity, consentId: string, code: string, scopes: AgentScope[], paused: boolean,
-  link?: { payload: string; expiresAt: number }, firstScan = false
+  expiresAt?: number, payload?: string, firstScan = false
 ): string {
   const pollPath = `/oauth/authorize/poll?consent_id=${encodeURIComponent(consentId)}`;
   const manualPath = escapeHtml(`${pollPath}&paused=1`);
-  const expiry = link ? new Date(link.expiresAt * 1000).toISOString() : undefined;
-  const visual = `${link ? qrImage(link.payload) : phone}
+  // An estimate would go stale when the user pauses page updates.
+  const expiry = expiresAt ? new Date(expiresAt * 1000).toISOString() : undefined;
+  const minutes = expiresAt ? Math.ceil((expiresAt * 1000 - Date.now()) / 60_000) : 0;
+  const estimate = paused || minutes < 1 || minutes > 5 ? "" :
+    minutes === 1 ? "Under a minute left · " : `About ${minutes} min left · `;
+  const visual = `${payload ? qrImage(payload) : phone}
     <div class="comparison${/^\d{6}$/.test(code) ? " digits" : ""}">
       Match this code on your iPhone
       <code>${escapeHtml(code)}</code>
-      ${expiry ? `<div class="expiry">Private QR · Expires at <time datetime="${expiry}">${expiry.slice(11, 19)} UTC</time></div>` : ""}
+      ${expiry ? `<div class="expiry">${estimate}Expires at <time datetime="${expiry}">${expiry.slice(11, 19)} UTC</time></div>` : ""}
     </div>`;
-  return documentHtml(link ? "Connect your wallet" : "Review on your phone", visual, `
+  return documentHtml(payload ? "Connect your wallet" : "Review on your phone", visual, `
     <div class="app">${app.isGrokBot
       ? `<strong>Grok Bot</strong><span class="registered">Registered as <bdi>${escapeHtml(app.clientName)}</bdi></span>`
       : `<strong><bdi>${escapeHtml(app.clientName || "Unnamed app")}</bdi></strong>`}</div>
     <div class="host">Returns to <bdi dir="ltr">${escapeHtml(app.redirectHost)}</bdi></div>
     <ol role="list">
-      ${link
-        ? `<li>In Postkey, tap <strong>Scan QR code</strong>. On the same iPhone, choose a screenshot of this page.</li>`
+      ${payload
+        ? `<li>In Postkey, tap <strong>Scan QR code</strong>. Using one iPhone? Take a screenshot, then choose it in Postkey.</li>`
         : firstScan
-          ? `<li>Keep Postkey open. If you closed the review, restart the connection in your app for a new code.</li>`
+          ? `<li>The code was scanned. If you closed the review on your iPhone, restart the connection in your app for a new code.</li>`
           : `<li>Keep Postkey open. You can also check <strong>Postkey → Apps</strong>.</li>`}
       <li>Check that the codes match and review access. Approve with <strong>Face ID</strong> or Touch ID if prompted.</li>
-      <li>${paused ? "Keep this page open and select Check now after approving." : "Keep this page open until you’re connected."}</li>
+      <li>${paused ? "Return to this tab and select Check now after approving." : "Return to this tab after approving. If you’re still waiting, select Check now."}</li>
     </ol>
     <section class="access">
       <h2>Requested access</h2>
       <ul>${scopes.map(scope => `<li title="${escapeHtml(scope)}">${escapeHtml(scopeLabels[scope] ?? scope)}</li>`).join("")}</ul>
-      <p class="note">Continue only if you started this request and recognize the return address.</p>
+      <p class="note">${payload ? "Keep this code private. " : ""}Continue only if you started this request and recognize the return address.</p>
     </section>
     <footer>
       <span>${paused ? "Updates paused" : "Waiting for your iPhone"}</span>
@@ -259,13 +262,14 @@ export function linkPage(
   app: AppIdentity, consentId: string, code: string, scopes: AgentScope[],
   payload: string, expiresAt: number, paused = false
 ): string {
-  return requestPage(app, consentId, code, scopes, paused, { payload, expiresAt });
+  return requestPage(app, consentId, code, scopes, paused, expiresAt, payload);
 }
 
 export function pendingPage(
-  app: AppIdentity, consentId: string, code: string, scopes: AgentScope[], paused = false, firstScan = false
+  app: AppIdentity, consentId: string, code: string, scopes: AgentScope[], paused = false, firstScan = false,
+  expiresAt?: number
 ): string {
-  return requestPage(app, consentId, code, scopes, paused, undefined, firstScan);
+  return requestPage(app, consentId, code, scopes, paused, expiresAt, undefined, firstScan);
 }
 
 export function resultPage(title: string, message: string): string {
