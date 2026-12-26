@@ -214,18 +214,34 @@ public final class WorkerAPIClient: Sendable {
         )
     }
 
+    /// Percent-encodes an arbitrary `client_id` (including OAuth CIMD `https://...` URLs) into a single
+    /// safe URL path segment matching Worker's `decodeURIComponent`, rejecting empty/control chars or >256 chars.
+    public static func encodeClientIdPathSegment(_ clientId: String) throws -> String {
+        guard !clientId.isEmpty, clientId.count <= 256 else {
+            throw WorkerAPIError.httpError(statusCode: 400, code: "INVALID_PATH_SEGMENT", message: "Invalid client_id length")
+        }
+        guard !clientId.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            throw WorkerAPIError.httpError(statusCode: 400, code: "INVALID_PATH_SEGMENT", message: "Control character in client_id")
+        }
+        let unreserved = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._~-")
+        guard let encoded = clientId.addingPercentEncoding(withAllowedCharacters: unreserved), !encoded.isEmpty else {
+            throw WorkerAPIError.httpError(statusCode: 400, code: "INVALID_PATH_SEGMENT", message: "Could not encode client_id")
+        }
+        return encoded
+    }
+
     public func setAgentMuted(
         clientId: String,
         muted: Bool,
         worker: PairedWorkerConfig,
         deviceHandle: OpaqueDeviceIdentityHandle
     ) async throws {
-        let safeId = try Self.validatePathSegment(clientId, field: "client_id")
+        let encodedId = try Self.encodeClientIdPathSegment(clientId)
         let _: EmptyResponse = try await sendDeviceSigned(
             worker: worker,
             deviceHandle: deviceHandle,
             method: "POST",
-            pathAndQuery: "/v1/device/agents/\(safeId)/mute",
+            pathAndQuery: "/v1/device/agents/\(encodedId)/mute",
             body: AgentMuteRequest(muted: muted)
         )
     }
@@ -294,7 +310,7 @@ public final class WorkerAPIClient: Sendable {
             deviceHandle: deviceHandle,
             method: "POST",
             pathAndQuery: "/v1/device/tokens",
-            body: MintTokenRequest(label: label, scopes: scopes.map(\.rawValue))
+            body: MintTokenRequest(name: label, scopes: scopes.map(\.rawValue))
         )
     }
 

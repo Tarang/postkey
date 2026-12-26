@@ -31,6 +31,7 @@ class FileVaultBlobStorage(private val rootDir: File) : VaultBlobStorage {
         return File(rootDir, safeName)
     }
 
+    @Synchronized
     override fun writeString(key: String, value: String) {
         val target = fileFor(key)
         val tmp = File(rootDir, "${target.name}.tmp")
@@ -41,15 +42,18 @@ class FileVaultBlobStorage(private val rootDir: File) : VaultBlobStorage {
         }
     }
 
+    @Synchronized
     override fun readString(key: String): String? {
         val target = fileFor(key)
         return if (target.exists()) target.readText(Charsets.UTF_8) else null
     }
 
+    @Synchronized
     override fun remove(key: String) {
         fileFor(key).delete()
     }
 
+    @Synchronized
     override fun clearAll() {
         rootDir.listFiles()?.forEach { it.delete() }
     }
@@ -57,15 +61,19 @@ class FileVaultBlobStorage(private val rootDir: File) : VaultBlobStorage {
 
 class InMemoryVaultBlobStorage : VaultBlobStorage {
     private val map = linkedMapOf<String, String>()
+    @Synchronized
     override fun writeString(key: String, value: String) {
         map[key] = value
     }
 
+    @Synchronized
     override fun readString(key: String): String? = map[key]
+    @Synchronized
     override fun remove(key: String) {
         map.remove(key)
     }
 
+    @Synchronized
     override fun clearAll() {
         map.clear()
     }

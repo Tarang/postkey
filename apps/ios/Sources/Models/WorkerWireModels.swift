@@ -312,15 +312,23 @@ public struct FreezeResponse: Codable, Sendable {
 
 public struct WorkerPendingSubmittedTx: Codable, Sendable, Equatable, Identifiable {
     public let approvalId: String
-    public let chainId: UInt64
+    public let chain: String?
+    public let chainId: UInt64?
     public let txHash: String?
     public let state: ApprovalState
     public let nonce: UInt64?
 
     public var id: String { approvalId }
 
+    public var displayChain: String {
+        if let chain, !chain.isEmpty { return chain }
+        if let chainId { return "Chain \(chainId)" }
+        return "EVM"
+    }
+
     enum CodingKeys: String, CodingKey {
         case approvalId = "approval_id"
+        case chain
         case chainId = "chain_id"
         case txHash = "tx_hash"
         case state
@@ -362,27 +370,106 @@ public struct OAuthConsentDecisionRequest: Codable, Sendable {
 
 public struct ScopedBearerTokenInfo: Codable, Sendable, Equatable, Identifiable {
     public let tokenId: String
+    public let clientId: String?
+    public let tokenType: String?
     public let label: String
     public let scopes: [String]
     public let createdAt: Int64
+    public let expiresAt: Int64?
     public let lastUsedAt: Int64?
     public let revoked: Bool
+    public let revokedAt: Int64?
 
     public var id: String { tokenId }
 
+    /// Canonical `client_id` used by Worker mute & approval policies (never raw `token_id`!).
+    public var effectiveClientId: String {
+        if let cid = clientId, !cid.isEmpty { return cid }
+        return "static_\(tokenId)"
+    }
+
+    /// True for active user-facing agents (excludes revoked tokens and internal `oauth_refresh` tokens).
+    public var isActiveDisplayAgent: Bool {
+        !revoked && tokenType != "oauth_refresh"
+    }
+
+    public init(
+        tokenId: String,
+        clientId: String? = nil,
+        tokenType: String? = "static",
+        label: String,
+        scopes: [String],
+        createdAt: Int64,
+        expiresAt: Int64? = nil,
+        lastUsedAt: Int64? = nil,
+        revoked: Bool,
+        revokedAt: Int64? = nil
+    ) {
+        self.tokenId = tokenId
+        self.clientId = clientId
+        self.tokenType = tokenType
+        self.label = label
+        self.scopes = scopes
+        self.createdAt = createdAt
+        self.expiresAt = expiresAt
+        self.lastUsedAt = lastUsedAt
+        self.revoked = revoked
+        self.revokedAt = revokedAt
+    }
+
     enum CodingKeys: String, CodingKey {
         case tokenId = "token_id"
+        case clientId = "client_id"
+        case tokenType = "token_type"
+        case name
         case label
         case scopes
         case createdAt = "created_at"
+        case expiresAt = "expires_at"
         case lastUsedAt = "last_used_at"
         case revoked
+        case revokedAt = "revoked_at"
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.tokenId = try c.decode(String.self, forKey: .tokenId)
+        self.clientId = try c.decodeIfPresent(String.self, forKey: .clientId)
+        self.tokenType = try c.decodeIfPresent(String.self, forKey: .tokenType)
+        self.label = try c.decodeIfPresent(String.self, forKey: .name)
+            ?? c.decodeIfPresent(String.self, forKey: .label)
+            ?? "Connected Agent"
+        self.scopes = try c.decodeIfPresent([String].self, forKey: .scopes) ?? []
+        self.createdAt = try c.decodeIfPresent(Int64.self, forKey: .createdAt) ?? 0
+        self.expiresAt = try c.decodeIfPresent(Int64.self, forKey: .expiresAt)
+        self.lastUsedAt = try c.decodeIfPresent(Int64.self, forKey: .lastUsedAt)
+        self.revoked = try c.decodeIfPresent(Bool.self, forKey: .revoked) ?? false
+        self.revokedAt = try c.decodeIfPresent(Int64.self, forKey: .revokedAt)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(tokenId, forKey: .tokenId)
+        try c.encodeIfPresent(clientId, forKey: .clientId)
+        try c.encodeIfPresent(tokenType, forKey: .tokenType)
+        try c.encode(label, forKey: .name)
+        try c.encode(scopes, forKey: .scopes)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encodeIfPresent(expiresAt, forKey: .expiresAt)
+        try c.encodeIfPresent(lastUsedAt, forKey: .lastUsedAt)
+        try c.encode(revoked, forKey: .revoked)
+        try c.encodeIfPresent(revokedAt, forKey: .revokedAt)
     }
 }
 
 public struct MintTokenRequest: Codable, Sendable {
-    public let label: String
+    public let name: String
     public let scopes: [String]
+
+    public init(name: String, scopes: [String]) {
+        self.name = name
+        self.scopes = scopes
+    }
 }
 
 public struct MintTokenResponse: Codable, Sendable {
@@ -426,6 +513,7 @@ public struct WorkerWsEvent: Codable, Sendable {
 public struct WorkerAuditEvent: Codable, Sendable, Equatable, Identifiable {
     public let seq: UInt64
     public let eventType: String
+    public let actor: String?
     public let approvalId: String?
     public let timestamp: Int64
     public let prevHash: String
@@ -436,10 +524,54 @@ public struct WorkerAuditEvent: Codable, Sendable, Equatable, Identifiable {
     enum CodingKeys: String, CodingKey {
         case seq
         case eventType = "event_type"
+        case actor
         case approvalId = "approval_id"
+        case createdAt = "created_at"
         case timestamp
         case prevHash = "prev_hash"
         case eventHash = "event_hash"
+    }
+
+    public init(
+        seq: UInt64,
+        eventType: String,
+        actor: String? = nil,
+        approvalId: String? = nil,
+        timestamp: Int64,
+        prevHash: String,
+        eventHash: String
+    ) {
+        self.seq = seq
+        self.eventType = eventType
+        self.actor = actor
+        self.approvalId = approvalId
+        self.timestamp = timestamp
+        self.prevHash = prevHash
+        self.eventHash = eventHash
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.seq = try c.decode(UInt64.self, forKey: .seq)
+        self.eventType = try c.decode(String.self, forKey: .eventType)
+        self.actor = try c.decodeIfPresent(String.self, forKey: .actor)
+        self.approvalId = try c.decodeIfPresent(String.self, forKey: .approvalId)
+        self.timestamp = try c.decodeIfPresent(Int64.self, forKey: .createdAt)
+            ?? c.decodeIfPresent(Int64.self, forKey: .timestamp)
+            ?? 0
+        self.prevHash = try c.decode(String.self, forKey: .prevHash)
+        self.eventHash = try c.decode(String.self, forKey: .eventHash)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(seq, forKey: .seq)
+        try c.encode(eventType, forKey: .eventType)
+        try c.encodeIfPresent(actor, forKey: .actor)
+        try c.encodeIfPresent(approvalId, forKey: .approvalId)
+        try c.encode(timestamp, forKey: .createdAt)
+        try c.encode(prevHash, forKey: .prevHash)
+        try c.encode(eventHash, forKey: .eventHash)
     }
 }
 

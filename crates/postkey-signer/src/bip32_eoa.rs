@@ -7,8 +7,8 @@ use crate::SignerError;
 use bip39::{Language, Mnemonic};
 use hmac::{Hmac, KeyInit, Mac};
 use k256::ecdsa::{RecoveryId, Signature, SigningKey, VerifyingKey};
-use k256::elliptic_curve::ops::Reduce;
-use k256::{Scalar, U256 as K256U256};
+use k256::elliptic_curve::PrimeField;
+use k256::Scalar;
 use postkey_evm::{keccak256, Eip1559SignedTx, Eip1559UnsignedTx};
 use postkey_types::Address;
 use sha2::Sha512;
@@ -139,12 +139,9 @@ impl EoaSpendingKey {
         let sighash = tx.signing_hash()?;
         let sk = SigningKey::from_bytes((&self.secret_bytes).into())
             .map_err(|e| SignerError::InvalidKey(e.to_string()))?;
-        let (sig, rec_id): (Signature, RecoveryId) = sk.sign_prehash_recoverable(&sighash);
-        if sig.normalize_s() != sig {
-            return Err(SignerError::Signing(
-                "non-canonical high-s secp256k1 signature generated".into(),
-            ));
-        }
+        let (raw_sig, rec_id): (Signature, RecoveryId) = sk.sign_prehash_recoverable(&sighash);
+        let sig = raw_sig.normalize_s();
+        let flipped = sig != raw_sig;
         let sig_bytes = sig.to_bytes();
         let mut r = [0u8; 32];
         let mut s = [0u8; 32];
@@ -153,7 +150,7 @@ impl EoaSpendingKey {
 
         Ok(Eip1559SignedTx {
             tx: tx.clone(),
-            y_parity: rec_id.to_byte() & 1,
+            y_parity: (rec_id.to_byte() & 1) ^ u8::from(flipped),
             r,
             s,
         })
@@ -165,16 +162,13 @@ impl EoaSpendingKey {
         let digest = eip191_pop_digest(transcript_cbor);
         let sk = SigningKey::from_bytes((&self.secret_bytes).into())
             .map_err(|e| SignerError::InvalidKey(e.to_string()))?;
-        let (sig, rec_id): (Signature, RecoveryId) = sk.sign_prehash_recoverable(&digest);
-        if sig.normalize_s() != sig {
-            return Err(SignerError::Signing(
-                "non-canonical high-s secp256k1 signature generated".into(),
-            ));
-        }
+        let (raw_sig, rec_id): (Signature, RecoveryId) = sk.sign_prehash_recoverable(&digest);
+        let sig = raw_sig.normalize_s();
+        let flipped = sig != raw_sig;
         let sig_bytes = sig.to_bytes();
         let mut out = [0u8; 65];
         out[..64].copy_from_slice(&sig_bytes);
-        out[64] = 27 + (rec_id.to_byte() & 1);
+        out[64] = 27 + ((rec_id.to_byte() & 1) ^ u8::from(flipped));
         Ok(out)
     }
 }
@@ -280,14 +274,15 @@ fn derive_bip32_secp256k1(
 
         let mut il = Zeroizing::new([0u8; 32]);
         il.copy_from_slice(&out[..32]);
-        let il_uint = K256U256::from_be_slice(il.as_ref());
-        let il_scalar = Scalar::reduce(&il_uint);
+        // Strict BIP-32: parse256(IL) MUST be strictly less than secp256k1 order n (no mod reduction) and non-zero.
+        let il_scalar: Scalar = Option::from(Scalar::from_repr((*il).into()))
+            .ok_or_else(|| SignerError::KeyDerivation("BIP-32 IL >= curve order n".into()))?;
         if bool::from(il_scalar.is_zero()) {
             return Err(SignerError::KeyDerivation("zero BIP-32 tweak".into()));
         }
 
-        let parent_uint = K256U256::from_be_slice(key.as_ref());
-        let parent_scalar = Scalar::reduce(&parent_uint);
+        let parent_scalar: Scalar = Option::from(Scalar::from_repr((*key).into()))
+            .ok_or_else(|| SignerError::KeyDerivation("invalid parent scalar".into()))?;
         let child_scalar = parent_scalar + il_scalar;
         if bool::from(child_scalar.is_zero()) {
             return Err(SignerError::KeyDerivation("zero BIP-32 child key".into()));

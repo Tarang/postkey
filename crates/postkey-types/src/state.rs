@@ -118,12 +118,16 @@ impl CliExitCode {
     pub fn from_worker_error_code(code: &str) -> Self {
         match code {
             "WALLET_FROZEN" => Self::WalletFrozen,
-            "POLICY_BLOCKED" | "AGENT_MUTED" => Self::PolicyBlocked,
-            "AUTH_REQUIRED" | "TOKEN_REVOKED" | "UNAUTHORIZED" => Self::AuthRequired,
+            "POLICY_BLOCKED" | "AGENT_MUTED" | "AGENT_COOLDOWN" => Self::PolicyBlocked,
+            "AUTH_REQUIRED"
+            | "TOKEN_REVOKED"
+            | "TOKEN_EXPIRED"
+            | "INSUFFICIENT_SCOPE"
+            | "UNAUTHORIZED" => Self::AuthRequired,
             "UNSUPPORTED_OPERATION" => Self::UnsupportedOperation,
             "SUBMISSION_UNKNOWN" => Self::SubmissionUnknownDoNotRetry,
-            "EXPIRED_UNSIGNED" => Self::ExpiredUnsigned,
-            "REJECTED" => Self::Rejected,
+            "EXPIRED_UNSIGNED" | "QUOTE_EXPIRED" => Self::ExpiredUnsigned,
+            "REJECTED" | "CANCELLED" => Self::Rejected,
             _ => Self::TransportOrInternalError,
         }
     }
@@ -165,5 +169,12 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), codes.len());
+
+        // Verify real Worker error codes map to exact semantic exit codes
+        assert_eq!(CliExitCode::from_worker_error_code("TOKEN_EXPIRED").code(), 17);
+        assert_eq!(CliExitCode::from_worker_error_code("INSUFFICIENT_SCOPE").code(), 17);
+        assert_eq!(CliExitCode::from_worker_error_code("AGENT_COOLDOWN").code(), 12);
+        assert_eq!(CliExitCode::from_worker_error_code("QUOTE_EXPIRED").code(), 11);
+        assert_eq!(CliExitCode::from_worker_error_code("CANCELLED").code(), 10);
     }
 }

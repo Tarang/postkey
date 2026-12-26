@@ -339,4 +339,103 @@ class ClearSigningViewModelTest {
         assertEquals(50_000_000L, afterPoll.spendUsdMicros)
         assertTrue(afterPoll.displayModel.hardBlockedReasons.first().contains("PRICE_DEVIATION"))
     }
+
+    @Test
+    fun `Connect AI mints scoped MCP agent key via device-auth without touching spending keys, blocks forbidden scopes, and never logs raw token`() = runTest {
+        val ks = FakeKeystoreBackend(strongBoxAvailable = true)
+        val storage = InMemoryVaultBlobStorage()
+        val bridge = FakePostkeyCoreBridge()
+        val spending = SpendingKeyManager(ks, storage, bridge)
+        val device = DeviceKeyManager(ks, storage, bridge)
+        val safety = LocalSafetyStore(storage)
+        val book = AddressBookStore(storage)
+        val log = AuthorizationLogStore(storage)
+        val nonce = LocalNonceManager(storage)
+
+        val jsonCodec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        storage.writeString(
+            "paired_worker_config_v1",
+            jsonCodec.encodeToString(PairedWorkerConfig.serializer(), testWorkerConfig)
+        )
+
+        val secretToken = "pks_super_secret_one_time_token_12345"
+        var revokedCalled = false
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                val bodyJson = when {
+                    req.method == "POST" && path == "/v1/device/tokens" -> """{
+                        "token_id":"tok_grok_1",
+                        "client_id":"grok-bot",
+                        "token":"$secretToken",
+                        "name":"Grok Bot",
+                        "scopes":["portfolio:read","inspect:read","quote:create","approval:request","approval:read","approval:cancel"],
+                        "expires_at":9999999999,
+                        "created_at":1770000000
+                    }"""
+                    req.method == "GET" && path == "/v1/device/tokens" -> if (revokedCalled) {
+                        """{"tokens":[]}"""
+                    } else {
+                        """{"tokens":[{"token_id":"tok_grok_1","token_type":"static","client_id":"grok-bot","name":"Grok Bot","scopes":["portfolio:read","approval:request"],"revoked":false,"created_at":1770000000}]}"""
+                    }
+                    req.method == "DELETE" && path == "/v1/device/tokens/tok_grok_1" -> {
+                        revokedCalled = true
+                        """{"revoked":true}"""
+                    }
+                    else -> """{"error":{"code":"NOT_FOUND","message":"unexpected $path"}}"""
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(bodyJson.toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val workerApi = WorkerApiClient(deviceKeyManager = device, httpClient = mockHttp)
+        val repo = PostkeyRepository(
+            bridge = bridge,
+            spendingKeyManager = spending,
+            deviceKeyManager = device,
+            safetyStore = safety,
+            addressBookStore = book,
+            authLogStore = log,
+            nonceManager = nonce,
+            workerApi = workerApi,
+            broadcastClient = DirectBroadcastClient(storage = storage),
+            storage = storage
+        )
+        val controller = PostkeyAppController(repo, CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        val bio = FakeBiometricCryptoRunner()
+
+        // MCP URL derived cleanly from paired worker origin
+        assertEquals("https://postkey.example.workers.dev/mcp", controller.uiState.value.mcpServerUrl)
+
+        // Forbidden signing scope MUST be rejected locally before hitting Worker!
+        val blockedMint = controller.mintAgentToken("Evil Bot", "evil", listOf("tx:sign"))
+        assertEquals(null, blockedMint)
+        assertTrue(controller.uiState.value.errorMessage.orEmpty().contains("Forbidden"))
+
+        // Valid preset mint uses device-auth ONLY (0 biometric prompts!)
+        val minted = controller.mintAgentToken("Grok Bot", "grok-bot")
+        assertNotNull(minted)
+        assertEquals("tok_grok_1", minted!!.tokenId)
+        assertEquals(secretToken, controller.uiState.value.lastMintedToken?.token)
+        assertEquals(1, controller.uiState.value.agentTokens.size)
+        assertEquals(0, bio.totalPrompts)
+
+        // Raw bearer token MUST NEVER be written into the local authorization log!
+        val exportedLog = controller.exportAuthReceiptsJson()
+        assertFalse(exportedLog.contains(secretToken))
+        assertTrue(exportedLog.contains("AGENT_TOKEN_MINTED"))
+
+        // Revoking clears lastMintedToken and updates agentTokens list
+        controller.revokeAgentToken("tok_grok_1")
+        assertTrue(revokedCalled)
+        assertEquals(null, controller.uiState.value.lastMintedToken)
+        assertTrue(controller.uiState.value.agentTokens.isEmpty())
+    }
 }

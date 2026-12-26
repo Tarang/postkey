@@ -4,10 +4,13 @@ import io.postkey.android.bridge.AuthLogEntry
 import io.postkey.android.bridge.AuthLogHead
 import io.postkey.android.bridge.PocketMode
 import io.postkey.android.data.AddressBookEntry
+import io.postkey.android.data.AgentTokenSummaryDto
+import io.postkey.android.data.AllowedOAuthScopes
 import io.postkey.android.data.ApprovalExecutionResult
 import io.postkey.android.data.ChainRpcConfig
 import io.postkey.android.data.DecodedInboxApproval
 import io.postkey.android.data.FreezeOperationResult
+import io.postkey.android.data.MintedAgentTokenResponse
 import io.postkey.android.data.PairedWorkerConfig
 import io.postkey.android.data.PendingOAuthConsentDto
 import io.postkey.android.data.PendingPairingSession
@@ -27,6 +30,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.WebSocket
 
 data class PostkeyUiState(
@@ -49,6 +53,9 @@ data class PostkeyUiState(
     val pendingApprovals: List<DecodedInboxApproval> = emptyList(),
     val selectedApproval: DecodedInboxApproval? = null,
     val pendingConsents: List<PendingOAuthConsentDto> = emptyList(),
+    val agentTokens: List<AgentTokenSummaryDto> = emptyList(),
+    /** Ephemeral one-time API key returned from POST /v1/device/tokens; held in RAM only, never persisted. */
+    val lastMintedToken: MintedAgentTokenResponse? = null,
     val contacts: List<AddressBookEntry> = emptyList(),
     val authLogEntries: List<AuthLogEntry> = emptyList(),
     val localChainIntegrityOk: Boolean = true,
@@ -69,6 +76,10 @@ data class PostkeyUiState(
     /** Funding / Receive QR is strictly locked until Standard Pocket passes backup restore verification. */
     val canShowReceiveAddress: Boolean
         get() = isProvisioned && backupVerified && !isKeyPermanentlyInvalidated
+
+    /** MCP server endpoint URL ready to paste into Grok, Claude, OpenClaw, or CLI. */
+    val mcpServerUrl: String?
+        get() = pairedWorker?.workerUrl?.trimEnd('/')?.plus("/mcp")
 }
 
 /**
@@ -96,6 +107,8 @@ class PostkeyAppController(
                 pendingApprovals = current.pendingApprovals,
                 selectedApproval = current.selectedApproval,
                 pendingConsents = current.pendingConsents,
+                agentTokens = current.agentTokens,
+                lastMintedToken = current.lastMintedToken,
                 pendingPairingSession = current.pendingPairingSession,
                 wsConnected = current.wsConnected,
                 statusBannerMessage = current.statusBannerMessage,
@@ -113,19 +126,45 @@ class PostkeyAppController(
     suspend fun provisionStandardEoa(passphrase: CharArray, biometricRunner: BiometricCryptoRunner): Boolean {
         _uiState.update { it.copy(isBusy = true, errorMessage = null) }
         return try {
-            repository.spendingKeyManager.provisionStandardEoaPocket(passphrase, biometricRunner)
-            repository.deviceKeyManager.ensureProvisioned()
-            repository.authLogStore.append("POCKET_PROVISIONED_EOA", details = "mode=eoa")
+            withContext(Dispatchers.Default) {
+                repository.spendingKeyManager.provisionStandardEoaPocket(passphrase, biometricRunner)
+                repository.deviceKeyManager.ensureProvisioned()
+                repository.authLogStore.append("POCKET_PROVISIONED_EOA", details = "mode=eoa")
+            }
             _uiState.update {
                 snapshotState().copy(
-                    statusBannerMessage = "Standard Pocket created. Complete backup verification before depositing funds."
+                    statusBannerMessage = "Standard Wallet created. Save your backup before adding funds."
                 )
             }
             true
         } catch (e: Exception) {
-            _uiState.update { it.copy(isBusy = false, errorMessage = e.message ?: "Failed to create EOA pocket") }
+            _uiState.update { it.copy(isBusy = false, errorMessage = e.message ?: "Failed to create wallet") }
             false
         }
+    }
+
+    suspend fun verifyStandardBackupAsync(kitJson: String, passphrase: CharArray): Boolean {
+        _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+        val ok = withContext(Dispatchers.Default) {
+            verifyStandardBackup(kitJson, passphrase)
+        }
+        if (!ok) {
+            _uiState.update { it.copy(isBusy = false) }
+        }
+        return ok
+    }
+
+    /**
+     * Allows returning to onboarding Step 1 during first-time setup BEFORE backup verification.
+     * Refuses to clear any already-verified wallet (#144.2).
+     */
+    fun startOverUnverifiedSetup(): Boolean {
+        val cleared = repository.spendingKeyManager.clearUnverifiedPocket()
+        if (cleared) {
+            repository.authLogStore.append("UNVERIFIED_SETUP_RESET", details = "User restarted setup before backup check")
+            _uiState.update { snapshotState() }
+        }
+        return cleared
     }
 
     fun verifyStandardBackup(kitJson: String, passphrase: CharArray): Boolean {
@@ -190,15 +229,17 @@ class PostkeyAppController(
     suspend fun reExportRecoveryKit(passphrase: CharArray, biometricRunner: BiometricCryptoRunner): String? {
         _uiState.update { it.copy(isBusy = true, errorMessage = null) }
         return try {
-            val kit = repository.spendingKeyManager.exportRecoveryKitOnDemand(
-                passphrase = passphrase,
-                safetyStore = repository.safetyStore,
-                biometricRunner = biometricRunner
-            )
-            _uiState.update { it.copy(isBusy = false, statusBannerMessage = "Recovery Kit encrypted with Argon2id (not retained on disk).") }
+            val kit = withContext(Dispatchers.Default) {
+                repository.spendingKeyManager.exportRecoveryKitOnDemand(
+                    passphrase = passphrase,
+                    safetyStore = repository.safetyStore,
+                    biometricRunner = biometricRunner
+                )
+            }
+            _uiState.update { it.copy(isBusy = false, statusBannerMessage = "Backup ready to save (not stored on phone).") }
             kit
         } catch (e: Exception) {
-            _uiState.update { it.copy(isBusy = false, errorMessage = e.message ?: "Recovery kit export failed") }
+            _uiState.update { it.copy(isBusy = false, errorMessage = e.message ?: "Backup export failed") }
             null
         }
     }
@@ -210,14 +251,16 @@ class PostkeyAppController(
     ): Boolean {
         _uiState.update { it.copy(isBusy = true, errorMessage = null) }
         return try {
-            repository.spendingKeyManager.recoverStandardEoaFromRecoveryKit(kitJson, passphrase, biometricRunner)
-            repository.authLogStore.append("POCKET_RECOVERED_OFFLINE", details = "Restored from Argon2id kit")
+            withContext(Dispatchers.Default) {
+                repository.spendingKeyManager.recoverStandardEoaFromRecoveryKit(kitJson, passphrase, biometricRunner)
+                repository.authLogStore.append("EOA_RECOVERED_OFFLINE", details = "Restored from offline backup")
+            }
             _uiState.update {
-                snapshotState().copy(statusBannerMessage = "Pocket restored and re-bound to hardware biometrics.")
+                snapshotState().copy(statusBannerMessage = "Wallet restored and secured with biometrics.")
             }
             true
         } catch (e: Exception) {
-            _uiState.update { it.copy(isBusy = false, errorMessage = e.message ?: "Recovery failed") }
+            _uiState.update { it.copy(isBusy = false, errorMessage = e.message ?: "Restore failed") }
             false
         }
     }
@@ -460,18 +503,23 @@ class PostkeyAppController(
         runCatching {
             repository.decideOAuthConsent(consent, approve)
         }.onSuccess {
-            _uiState.update {
+            _uiState.update { current ->
                 snapshotState().copy(
-                    pendingConsents = it.pendingConsents.filterNot { c -> c.consentId == consent.consentId },
+                    pendingApprovals = current.pendingApprovals,
+                    selectedApproval = current.selectedApproval,
+                    pendingConsents = current.pendingConsents.filterNot { c -> c.consentId == consent.consentId },
+                    agentTokens = current.agentTokens,
+                    lastMintedToken = current.lastMintedToken,
+                    wsConnected = current.wsConnected,
                     statusBannerMessage = if (approve) {
-                        "Approved OAuth access for ${consent.clientName}"
+                        "Approved access for ${consent.clientName}"
                     } else {
-                        "Denied OAuth access for ${consent.clientName}"
+                        "Denied access for ${consent.clientName}"
                     }
                 )
             }
         }.onFailure { err ->
-            _uiState.update { it.copy(isBusy = false, errorMessage = err.message ?: "OAuth consent action failed") }
+            _uiState.update { it.copy(isBusy = false, errorMessage = err.message ?: "Sign-in request failed") }
         }
     }
 
@@ -482,11 +530,15 @@ class PostkeyAppController(
         _uiState.update { current ->
             snapshotState().copy(
                 pendingApprovals = current.pendingApprovals,
+                selectedApproval = current.selectedApproval,
                 pendingConsents = current.pendingConsents,
+                agentTokens = current.agentTokens,
+                lastMintedToken = current.lastMintedToken,
+                wsConnected = current.wsConnected,
                 statusBannerMessage = if (result.coordinatorSynced) {
-                    "Local + Coordinator Panic Freeze engaged."
+                    "Wallet frozen on phone and server."
                 } else {
-                    "Local Panic Freeze active offline (Coordinator sync pending)."
+                    "Wallet frozen offline on this phone."
                 }
             )
         }
@@ -498,8 +550,12 @@ class PostkeyAppController(
         _uiState.update { current ->
             snapshotState().copy(
                 pendingApprovals = current.pendingApprovals,
+                selectedApproval = current.selectedApproval,
                 pendingConsents = current.pendingConsents,
-                statusBannerMessage = "Local Panic Freeze lifted."
+                agentTokens = current.agentTokens,
+                lastMintedToken = current.lastMintedToken,
+                wsConnected = current.wsConnected,
+                statusBannerMessage = "Wallet unfrozen."
             )
         }
         return result
@@ -510,8 +566,12 @@ class PostkeyAppController(
         _uiState.update { current ->
             snapshotState().copy(
                 pendingApprovals = current.pendingApprovals,
+                selectedApproval = current.selectedApproval,
                 pendingConsents = current.pendingConsents,
-                statusBannerMessage = if (muted) "Muted agent $agentId offline" else "Unmuted agent $agentId"
+                agentTokens = current.agentTokens,
+                lastMintedToken = current.lastMintedToken,
+                wsConnected = current.wsConnected,
+                statusBannerMessage = if (muted) "Paused $agentId" else "Unpaused $agentId"
             )
         }
     }
@@ -522,11 +582,15 @@ class PostkeyAppController(
         runCatching {
             repository.addressBookStore.addOrUpdateContact(label, address, isExternalVault, note)
         }.onSuccess {
-            _uiState.update {
+            _uiState.update { current ->
                 snapshotState().copy(
-                    pendingApprovals = it.pendingApprovals,
-                    pendingConsents = it.pendingConsents,
-                    statusBannerMessage = "Saved $label to local Address Book"
+                    pendingApprovals = current.pendingApprovals,
+                    selectedApproval = current.selectedApproval,
+                    pendingConsents = current.pendingConsents,
+                    agentTokens = current.agentTokens,
+                    lastMintedToken = current.lastMintedToken,
+                    wsConnected = current.wsConnected,
+                    statusBannerMessage = "Saved $label to Address Book"
                 )
             }
         }.onFailure { err ->
@@ -564,6 +628,9 @@ class PostkeyAppController(
                     pendingApprovals = current.pendingApprovals,
                     selectedApproval = current.selectedApproval,
                     pendingConsents = current.pendingConsents,
+                    agentTokens = current.agentTokens,
+                    lastMintedToken = current.lastMintedToken,
+                    wsConnected = current.wsConnected,
                     statusBannerMessage = "Saved ${updated.name} RPC & SwapGuard configuration"
                 )
             }
@@ -579,11 +646,15 @@ class PostkeyAppController(
         runCatching {
             repository.rotateDeviceKemAndSync()
         }.onSuccess { newVersion ->
-            _uiState.update {
+            _uiState.update { current ->
                 snapshotState().copy(
-                    pendingApprovals = it.pendingApprovals,
-                    pendingConsents = it.pendingConsents,
-                    statusBannerMessage = "Rotated device-kem X-Wing key to v$newVersion"
+                    pendingApprovals = current.pendingApprovals,
+                    selectedApproval = current.selectedApproval,
+                    pendingConsents = current.pendingConsents,
+                    agentTokens = current.agentTokens,
+                    lastMintedToken = current.lastMintedToken,
+                    wsConnected = current.wsConnected,
+                    statusBannerMessage = "Rotated device encryption key to v$newVersion"
                 )
             }
         }.onFailure { err ->
@@ -592,6 +663,77 @@ class PostkeyAppController(
     }
 
     fun exportAuthReceiptsJson(): String = repository.authLogStore.exportReceiptsJson()
+
+    // --- Connect AI (MCP Agent Tokens) ---
+
+    suspend fun refreshAgentTokens() {
+        if (!repository.isPaired) return
+        runCatching {
+            repository.listAgentTokens()
+        }.onSuccess { tokens ->
+            _uiState.update { it.copy(agentTokens = tokens) }
+        }.onFailure { err ->
+            _uiState.update { it.copy(errorMessage = err.message ?: "Could not load connected AI agents") }
+        }
+    }
+
+    suspend fun mintAgentToken(
+        name: String,
+        clientId: String? = null,
+        scopes: List<String> = AllowedOAuthScopes.DEFAULT_AGENT_SCOPES
+    ): MintedAgentTokenResponse? {
+        _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+        return runCatching {
+            val minted = repository.mintAgentToken(name = name, clientId = clientId, scopes = scopes)
+            val updatedList = runCatching { repository.listAgentTokens() }.getOrElse { _uiState.value.agentTokens }
+            minted to updatedList
+        }.fold(
+            onSuccess = { (minted, updatedList) ->
+                _uiState.update { current ->
+                    snapshotState().copy(
+                        pendingApprovals = current.pendingApprovals,
+                        selectedApproval = current.selectedApproval,
+                        pendingConsents = current.pendingConsents,
+                        agentTokens = updatedList,
+                        lastMintedToken = minted,
+                        wsConnected = current.wsConnected,
+                        statusBannerMessage = "API key created for ${minted.name}. Copy it now — it is shown once."
+                    )
+                }
+                minted
+            },
+            onFailure = { err ->
+                _uiState.update { it.copy(isBusy = false, errorMessage = err.message ?: "Could not add AI agent") }
+                null
+            }
+        )
+    }
+
+    fun clearLastMintedToken() {
+        _uiState.update { it.copy(lastMintedToken = null) }
+    }
+
+    suspend fun revokeAgentToken(tokenId: String) {
+        _uiState.update { it.copy(isBusy = true, errorMessage = null) }
+        runCatching {
+            repository.revokeAgentToken(tokenId)
+            repository.listAgentTokens()
+        }.onSuccess { updatedList ->
+            _uiState.update { current ->
+                snapshotState().copy(
+                    pendingApprovals = current.pendingApprovals,
+                    selectedApproval = current.selectedApproval,
+                    pendingConsents = current.pendingConsents,
+                    agentTokens = updatedList,
+                    lastMintedToken = current.lastMintedToken?.takeUnless { it.tokenId == tokenId },
+                    wsConnected = current.wsConnected,
+                    statusBannerMessage = "Agent access revoked immediately"
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update { it.copy(isBusy = false, errorMessage = err.message ?: "Could not revoke agent") }
+        }
+    }
 
     private suspend fun ensureForegroundWebSocket() {
         if (activeWebSocket != null) return

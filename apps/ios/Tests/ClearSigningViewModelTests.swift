@@ -296,4 +296,175 @@ final class ClearSigningViewModelTests: XCTestCase {
         )
         XCTAssertTrue(rightOk)
     }
+
+    @MainActor
+    func testOnboardingBackNavigationResetsOnlyUnverifiedWalletAndNeverWipesVerifiedWallet() async throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let bridge = DefaultPostkeyCoreBridge()
+        let policyStore = LocalPolicyStore(storageURL: tempDir.appendingPathComponent("p.json"))
+        let container = AppContainer(
+            coreBridge: bridge,
+            spendingStore: SpySpendingKeyStore(),
+            deviceKeyStore: InMemoryDeviceKeyStore(),
+            policyStore: policyStore,
+            nonceTracker: NonceTrackerStore(storageURL: tempDir.appendingPathComponent("n.json"))
+        )
+        let vm = OnboardingViewModel(container: container)
+        XCTAssertEqual(vm.step, .welcome)
+
+        // Step 1 -> Step 2 -> Back to Step 1
+        vm.proceedFromWelcome()
+        XCTAssertEqual(vm.step, .setupStandardPassword)
+        vm.goBack()
+        XCTAssertEqual(vm.step, .welcome)
+
+        // Create unverified Standard Wallet -> Step 3 -> Back safely clears unverified pocket
+        vm.proceedFromWelcome()
+        vm.recoveryPassphrase = "correct-horse-battery-staple"
+        vm.confirmPassphrase = "correct-horse-battery-staple"
+        await vm.createStandardPocket()
+        XCTAssertEqual(vm.step, .saveAndVerifyBackup)
+        XCTAssertTrue(vm.isStandardPocketPendingVerification)
+        vm.goBack()
+        XCTAssertEqual(vm.step, .welcome)
+        XCTAssertNil(policyStore.pocketConfig)
+        XCTAssertNil(vm.generatedRecoveryKitJson)
+
+        // Create Standard Wallet -> verifying WITHOUT saving .postkey file MUST fail closed (#129.6)!
+        vm.proceedFromWelcome()
+        vm.recoveryPassphrase = "correct-horse-battery-staple"
+        vm.confirmPassphrase = "correct-horse-battery-staple"
+        await vm.createStandardPocket()
+        vm.verificationReentryPassphrase = "correct-horse-battery-staple"
+        await vm.verifyBackupBeforeFunding()
+        XCTAssertEqual(policyStore.pocketConfig?.isBackupVerified, false, "MUST NOT unlock Receive QR before user saves backup file!")
+        XCTAssertNotNil(vm.errorMessage)
+
+        // After saving backup file -> verify succeeds & clearUnverifiedPocket() NEVER wipes verified wallet!
+        vm.hasSavedBackupFile = true
+        vm.verificationReentryPassphrase = "correct-horse-battery-staple"
+        await vm.verifyBackupBeforeFunding()
+        XCTAssertEqual(policyStore.pocketConfig?.isBackupVerified, true)
+        XCTAssertNil(vm.generatedRecoveryKitJson) // Purged from RAM upon verify!
+
+        policyStore.clearUnverifiedPocket()
+        XCTAssertNotNil(policyStore.pocketConfig, "Verified wallet MUST NEVER be cleared by clearUnverifiedPocket()!")
+    }
+
+    @MainActor
+    func testConnectAIMcpServerUrlConfigSnippetSafeScopesAndLiveWorkerWireSchemas() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let bridge = DefaultPostkeyCoreBridge()
+        let policyStore = LocalPolicyStore(storageURL: tempDir.appendingPathComponent("p.json"))
+        policyStore.savePairedWorker(
+            PairedWorkerConfig(
+                workerURL: URL(string: "https://wallet.example.com/")!,
+                workerId: "postkey-example-1",
+                workerPubEd25519Base64Url: "AAAA",
+                workerPubMlDsa65Base64Url: "BBBB",
+                workerPubFingerprint: "fp123",
+                deviceId: "ios-1",
+                pocketId: "p-1",
+                pairedAt: Date()
+            )
+        )
+        let container = AppContainer(
+            coreBridge: bridge,
+            spendingStore: SpySpendingKeyStore(),
+            deviceKeyStore: InMemoryDeviceKeyStore(),
+            policyStore: policyStore,
+            nonceTracker: NonceTrackerStore(storageURL: tempDir.appendingPathComponent("n.json"))
+        )
+        let vm = OAuthConsentViewModel(container: container)
+
+        // #129.5: Defaults include ALL 6 safe scopes (including approval:cancel!)
+        XCTAssertEqual(vm.selectedNewTokenScopes, Set(AllowedAgentScope.allCases))
+        XCTAssertTrue(vm.selectedNewTokenScopes.contains(.approvalCancel))
+
+        // #129.4: CLI snippet uses `postkey login --url <base>` and NEVER passes secret via `--token`!
+        XCTAssertEqual(vm.mcpServerURLString, "https://wallet.example.com/mcp")
+        let mcpSnippet = vm.readyToUseConfigSnippet(agentLabel: AgentPreset.claude.rawValue, token: "pk_test_123")
+        XCTAssertTrue(mcpSnippet.contains("https://wallet.example.com/mcp"))
+        XCTAssertTrue(mcpSnippet.contains("Bearer pk_test_123"))
+        let cliSnippet = vm.readyToUseConfigSnippet(agentLabel: AgentPreset.cli.rawValue, token: "pk_test_123")
+        XCTAssertEqual(cliSnippet, "postkey login --url https://wallet.example.com")
+        XCTAssertFalse(cliSnippet.contains("--token"))
+        XCTAssertFalse(cliSnippet.contains("pk_test_123"))
+
+        vm.newlyMintedSecretToken = "pk_test_123"
+        vm.clearNewlyMintedToken()
+        XCTAssertNil(vm.newlyMintedSecretToken)
+
+        // #129.1: Live Worker GET /v1/device/tokens JSON (`name`, `client_id`, `token_type`, `revoked`) + POST `"name"`
+        let mintReqData = try JSONEncoder().encode(MintTokenRequest(name: "Grok Bot", scopes: ["portfolio:read"]))
+        let mintReqObj = try XCTUnwrap(try JSONSerialization.jsonObject(with: mintReqData) as? [String: Any])
+        XCTAssertEqual(mintReqObj["name"] as? String, "Grok Bot")
+
+        let liveTokensJson = """
+        [
+          {
+            "token_id": "tok_active_1",
+            "token_type": "static",
+            "client_id": "static_tok_active_1",
+            "name": "Grok Bot",
+            "scopes": ["portfolio:read", "approval:cancel"],
+            "revoked": false,
+            "expires_at": null,
+            "created_at": 1750000000,
+            "revoked_at": null
+          },
+          {
+            "token_id": "tok_revoked_2",
+            "token_type": "static",
+            "client_id": "static_tok_revoked_2",
+            "name": "Old Bot",
+            "scopes": ["portfolio:read"],
+            "revoked": true,
+            "expires_at": null,
+            "created_at": 1750000001,
+            "revoked_at": 1750000100
+          },
+          {
+            "token_id": "tok_refresh_3",
+            "token_type": "oauth_refresh",
+            "client_id": "https://grok.x.ai/mcp.json",
+            "name": "Grok OAuth",
+            "scopes": ["portfolio:read"],
+            "revoked": false,
+            "expires_at": 1760000000,
+            "created_at": 1750000002,
+            "revoked_at": null
+          }
+        ]
+        """
+        vm.tokens = try JSONDecoder().decode([ScopedBearerTokenInfo].self, from: Data(liveTokensJson.utf8))
+        XCTAssertEqual(vm.activeConnectedAgents.count, 1)
+        XCTAssertEqual(vm.activeConnectedAgents.first?.label, "Grok Bot")
+        XCTAssertEqual(vm.activeConnectedAgents.first?.effectiveClientId, "static_tok_active_1")
+
+        // #129.2: CIMD URL `client_id` percent-encodes safely as a single URL path segment!
+        let encodedCimd = try WorkerAPIClient.encodeClientIdPathSegment("https://grok.x.ai/mcp.json")
+        XCTAssertFalse(encodedCimd.contains("/"))
+        XCTAssertFalse(encodedCimd.contains(":"))
+        XCTAssertEqual(encodedCimd.removingPercentEncoding, "https://grok.x.ai/mcp.json")
+        XCTAssertThrowsError(try WorkerAPIClient.encodeClientIdPathSegment("bad\nid"))
+
+        // #129.3: Live Worker `pending_submitted_txs` (`chain` slug, no `chain_id`) & `event_log` (`created_at`) decode cleanly!
+        let freezeTxJson = #"{"approval_id":"a_1","chain":"base-sepolia","state":"SUBMITTED","tx_hash":"0xabc"}"#
+        let freezeTx = try JSONDecoder().decode(WorkerPendingSubmittedTx.self, from: Data(freezeTxJson.utf8))
+        XCTAssertEqual(freezeTx.displayChain, "base-sepolia")
+        XCTAssertNil(freezeTx.chainId)
+
+        let auditEventJson = #"{"seq":4,"event_type":"TOKEN_MINTED","actor":"device:ios-1","prev_hash":"00","event_hash":"11","created_at":1750000999}"#
+        let auditEvent = try JSONDecoder().decode(WorkerAuditEvent.self, from: Data(auditEventJson.utf8))
+        XCTAssertEqual(auditEvent.timestamp, 1750000999)
+        XCTAssertEqual(auditEvent.actor, "device:ios-1")
+
+        // #129.7: SafeBackupFileReader caps file imports at 256 KB!
+        let oversizedURL = tempDir.appendingPathComponent("huge.postkey")
+        try Data(repeating: 0x41, count: SafeBackupFileReader.maxBackupBytes + 64).write(to: oversizedURL)
+        XCTAssertThrowsError(try SafeBackupFileReader.readUtf8File(url: oversizedURL))
+    }
 }

@@ -177,9 +177,13 @@ fn xwing_hpke_envelope_aad_binding_rotation_and_tamper_rejection() {
         .unwrap();
     assert_eq!(opened, payload);
 
-    // Expired envelope rejected
+    // Expired envelope rejected AND now_unix == 0 bypass rejected!
     assert!(matches!(
         device.open_envelope(&env, "worker_prod_01", worker_kp.public_key(), 1_800_000_001),
+        Err(SignerError::EnvelopeInvalid(_))
+    ));
+    assert!(matches!(
+        device.open_envelope(&env, "worker_prod_01", worker_kp.public_key(), 0),
         Err(SignerError::EnvelopeInvalid(_))
     ));
 
@@ -288,6 +292,26 @@ fn argon2id_recovery_kit_authenticates_kdf_params_in_aad() {
     downgraded.m_cost_kib = 1024;
     assert!(matches!(
         restore_eoa_from_recovery_kit(&downgraded, passphrase),
+        Err(SignerError::RecoveryPolicyViolation(_))
+    ));
+
+    // OOM/CPU DoS upper bounds: huge m_cost_kib / t_cost / p_cost rejected immediately!
+    let mut oom_kit = kit.clone();
+    oom_kit.m_cost_kib = 4_000_000;
+    assert!(matches!(
+        restore_eoa_from_recovery_kit(&oom_kit, passphrase),
+        Err(SignerError::RecoveryPolicyViolation(_))
+    ));
+    let mut cpu_dos_kit = kit.clone();
+    cpu_dos_kit.t_cost = 100;
+    assert!(matches!(
+        restore_eoa_from_recovery_kit(&cpu_dos_kit, passphrase),
+        Err(SignerError::RecoveryPolicyViolation(_))
+    ));
+    let mut lane_dos_kit = kit.clone();
+    lane_dos_kit.p_cost = 64;
+    assert!(matches!(
+        restore_eoa_from_recovery_kit(&lane_dos_kit, passphrase),
         Err(SignerError::RecoveryPolicyViolation(_))
     ));
 

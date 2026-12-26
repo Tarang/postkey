@@ -20,6 +20,10 @@ use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 pub const ARGON2_M_COST_KIB: u32 = 65_536;
 pub const ARGON2_T_COST: u32 = 3;
 pub const ARGON2_P_COST: u32 = 4;
+/// Upper bounds to prevent OOM / CPU freeze DoS when importing crafted recovery kits on mobile.
+pub const ARGON2_MAX_M_COST_KIB: u32 = 262_144; // 256 MiB
+pub const ARGON2_MAX_T_COST: u32 = 16;
+pub const ARGON2_MAX_P_COST: u32 = 16;
 pub const RECOVERY_SALT_LEN: usize = 32;
 pub const RECOVERY_NONCE_LEN: usize = 12;
 
@@ -53,12 +57,12 @@ pub(crate) fn export_eoa_recovery_kit_with_params(
     t_cost: u32,
     p_cost: u32,
 ) -> Result<RecoveryKitV1, SignerError> {
-    if passphrase.len() < 12 {
+    if passphrase.chars().count() < 12 {
         return Err(SignerError::RecoveryPolicyViolation(
             "recovery passphrase must be at least 12 characters".into(),
         ));
     }
-    enforce_min_argon2_params(m_cost_kib, t_cost, p_cost)?;
+    enforce_argon2_params(m_cost_kib, t_cost, p_cost)?;
 
     let mut salt = [0u8; RECOVERY_SALT_LEN];
     let mut nonce_bytes = [0u8; RECOVERY_NONCE_LEN];
@@ -143,7 +147,7 @@ pub fn restore_eoa_from_recovery_kit(
             "expected EOA recovery kit".into(),
         ));
     }
-    enforce_min_argon2_params(kit.m_cost_kib, kit.t_cost, kit.p_cost)?;
+    enforce_argon2_params(kit.m_cost_kib, kit.t_cost, kit.p_cost)?;
 
     let salt_vec = URL_SAFE_NO_PAD
         .decode(&kit.salt_b64u)
@@ -234,7 +238,7 @@ pub fn verify_recovery_kit_restore(
     Ok(key.address() == expected_address)
 }
 
-fn enforce_min_argon2_params(
+fn enforce_argon2_params(
     m_cost_kib: u32,
     t_cost: u32,
     p_cost: u32,
@@ -244,14 +248,29 @@ fn enforce_min_argon2_params(
             "Argon2id m_cost_kib ({m_cost_kib}) below required minimum {ARGON2_M_COST_KIB}"
         )));
     }
+    if m_cost_kib > ARGON2_MAX_M_COST_KIB {
+        return Err(SignerError::RecoveryPolicyViolation(format!(
+            "Argon2id m_cost_kib ({m_cost_kib}) exceeds safe maximum {ARGON2_MAX_M_COST_KIB}"
+        )));
+    }
     if t_cost < ARGON2_T_COST {
         return Err(SignerError::RecoveryPolicyViolation(format!(
             "Argon2id t_cost ({t_cost}) below required minimum {ARGON2_T_COST}"
         )));
     }
+    if t_cost > ARGON2_MAX_T_COST {
+        return Err(SignerError::RecoveryPolicyViolation(format!(
+            "Argon2id t_cost ({t_cost}) exceeds safe maximum {ARGON2_MAX_T_COST}"
+        )));
+    }
     if p_cost < ARGON2_P_COST {
         return Err(SignerError::RecoveryPolicyViolation(format!(
             "Argon2id p_cost ({p_cost}) below required minimum {ARGON2_P_COST}"
+        )));
+    }
+    if p_cost > ARGON2_MAX_P_COST {
+        return Err(SignerError::RecoveryPolicyViolation(format!(
+            "Argon2id p_cost ({p_cost}) exceeds safe maximum {ARGON2_MAX_P_COST}"
         )));
     }
     Ok(())

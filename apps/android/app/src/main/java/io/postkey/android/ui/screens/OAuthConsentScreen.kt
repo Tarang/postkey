@@ -1,18 +1,14 @@
 package io.postkey.android.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -25,10 +21,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.postkey.android.bridge.AntiPoisoningFormatter
 import io.postkey.android.data.AllowedOAuthScopes
+import io.postkey.android.ui.components.AdaptivePageContainer
+import io.postkey.android.ui.components.PostkeyCard
+import io.postkey.android.ui.components.PostkeyTopBar
 import io.postkey.android.ui.state.PostkeyAppController
 import io.postkey.android.ui.state.PostkeyUiState
 import io.postkey.android.ui.theme.PostkeyColors
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrl
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -39,80 +39,79 @@ fun OAuthConsentScreen(
 ) {
     val scope = rememberCoroutineScope()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Text(
-                text = "OAuth Agent Consent",
-                color = PostkeyColors.TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
+    AdaptivePageContainer(
+        topBar = {
+            PostkeyTopBar(
+                title = "AI Sign-In Requests",
+                subtitle = "Review app name & permissions",
+                onBack = onBack
             )
-            OutlinedButton(onClick = onBack) { Text("Back") }
         }
+    ) {
         Text(
-            text = "Approve or deny AI agent OAuth 2.1 login requests using device-auth (spending key is never unlocked). Agents can NEVER request signing, approval, policy, or vault scopes.",
+            text = "Allow or deny AI apps trying to link to your server. Agents can never request signing, approval, or wallet-recovery permissions.",
             color = PostkeyColors.TextSecondary,
-            fontSize = 12.sp
+            fontSize = 13.sp,
+            lineHeight = 19.sp
         )
 
         if (uiState.pendingConsents.isEmpty()) {
-            Text(
-                text = "No pending OAuth consent requests.",
-                color = PostkeyColors.TextMuted,
-                fontSize = 13.sp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(PostkeyColors.Surface, RoundedCornerShape(12.dp))
-                    .padding(16.dp)
-            )
+            PostkeyCard {
+                Text(
+                    text = "No pending sign-in requests right now.",
+                    color = PostkeyColors.TextMuted,
+                    fontSize = 13.sp
+                )
+            }
         } else {
             val nowSec = System.currentTimeMillis() / 1000
             uiState.pendingConsents.forEach { consent ->
-                // Sanitize ALL untrusted OAuth metadata against BiDi / Tag / emoji spoofing (#29 Finding 6a)
+                // Sanitize ALL untrusted metadata against BiDi / Tag / emoji spoofing (#29 Finding 6a, #130.1)
                 val safeClientName = AntiPoisoningFormatter.sanitizeUntrustedText(consent.clientName, 48)
-                val safeRedirectHost = AntiPoisoningFormatter.sanitizeUntrustedText(consent.redirectHost, 64)
+                val parsedUri = runCatching { consent.redirectUri.trim().toHttpUrl() }.getOrNull()
+                val rawEffectiveHost = consent.redirectHost.trim().ifBlank { parsedUri?.host.orEmpty() }
+                val safeRedirectHost = AntiPoisoningFormatter.sanitizeUntrustedText(rawEffectiveHost, 64)
                 val safeClientId = AntiPoisoningFormatter.sanitizeUntrustedText(consent.clientId, 64)
+                val safeCode = consent.verificationCode?.let { AntiPoisoningFormatter.sanitizeUntrustedText(it, 24) }
                 val forbidden = AllowedOAuthScopes.forbiddenScopesIn(consent.scopes)
-                val hostHomoglyph = AntiPoisoningFormatter.hasSuspiciousHomoglyph(consent.redirectHost)
+                val hostHomoglyph = AntiPoisoningFormatter.hasSuspiciousHomoglyph(rawEffectiveHost) ||
+                    (parsedUri != null && AntiPoisoningFormatter.hasSuspiciousHomoglyph(parsedUri.host)) ||
+                    AntiPoisoningFormatter.hasSuspiciousHomoglyph(consent.redirectUri)
                 val expired = nowSec > consent.expiresAt
                 val emptyScopes = consent.scopes.isEmpty()
-                val blocked = forbidden.isNotEmpty() || hostHomoglyph || expired || emptyScopes
+                val invalidRedirect = parsedUri == null
+                val blocked = forbidden.isNotEmpty() || hostHomoglyph || expired || emptyScopes || invalidRedirect
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(PostkeyColors.SurfaceElevated, RoundedCornerShape(12.dp))
-                        .border(
-                            1.dp,
-                            if (!blocked) PostkeyColors.AccentBlue else PostkeyColors.DangerRed,
-                            RoundedCornerShape(12.dp)
-                        )
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                PostkeyCard(
+                    containerColor = PostkeyColors.SurfaceElevated,
+                    borderColor = if (!blocked) PostkeyColors.AccentBlue else PostkeyColors.DangerRed
                 ) {
                     Text(
-                        text = safeClientName.ifBlank { "(Unnamed Client)" },
+                        text = safeClientName.ifBlank { "(Unnamed App)" },
                         color = PostkeyColors.TextPrimary,
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp
                     )
+                    if (!safeCode.isNullOrBlank()) {
+                        Text(
+                            text = "Verification Code: $safeCode",
+                            color = PostkeyColors.WarningAmber,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            modifier = Modifier
+                                .background(PostkeyColors.WarningAmberContainer, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                        )
+                    }
                     Text(
-                        text = "Redirect Host: $safeRedirectHost",
-                        color = if (hostHomoglyph) PostkeyColors.DangerRed else PostkeyColors.TextSecondary,
+                        text = "Website: ${safeRedirectHost.ifBlank { "(invalid redirect URL)" }}",
+                        color = if (hostHomoglyph || invalidRedirect) PostkeyColors.DangerRed else PostkeyColors.TextSecondary,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 12.sp
                     )
                     Text(
-                        text = "Client ID: $safeClientId",
+                        text = "App ID: $safeClientId",
                         color = PostkeyColors.TextMuted,
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp
@@ -149,7 +148,7 @@ fun OAuthConsentScreen(
                     }
                     if (hostHomoglyph) {
                         Text(
-                            text = "BLOCKED: Redirect host contains suspicious Unicode/homoglyph characters.",
+                            text = "BLOCKED: Website name contains deceptive lookalike characters.",
                             color = PostkeyColors.DangerRed,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
@@ -157,7 +156,7 @@ fun OAuthConsentScreen(
                     }
                     if (emptyScopes) {
                         Text(
-                            text = "BLOCKED: OAuth request declares zero scopes.",
+                            text = "BLOCKED: Sign-in request declares zero permissions.",
                             color = PostkeyColors.DangerRed,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
@@ -165,31 +164,42 @@ fun OAuthConsentScreen(
                     }
                     if (expired) {
                         Text(
-                            text = "BLOCKED: OAuth consent request has expired.",
+                            text = "BLOCKED: Sign-in request has expired.",
                             color = PostkeyColors.DangerRed,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
                         )
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedButton(
                             onClick = { scope.launch { controller.decideConsent(consent, approve = false) } },
-                            modifier = Modifier.weight(1f)
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp)
                         ) {
                             Text("Deny")
                         }
                         if (!blocked) {
                             Button(
                                 onClick = { scope.launch { controller.decideConsent(consent, approve = true) } },
-                                modifier = Modifier.weight(1f)
+                                enabled = !uiState.isBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(46.dp)
                             ) {
-                                Text("Approve Access")
+                                Text("Allow")
                             }
                         }
                     }
                 }
             }
+        }
+
+        uiState.errorMessage?.let {
+            Text(it, color = PostkeyColors.DangerRed, fontSize = 12.sp)
         }
     }
 }

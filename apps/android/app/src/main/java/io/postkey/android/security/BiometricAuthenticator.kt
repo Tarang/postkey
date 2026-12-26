@@ -4,7 +4,9 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 import java.security.Signature
 import javax.crypto.Cipher
 import kotlin.coroutines.resume
@@ -75,47 +77,54 @@ class AndroidBiometricCryptoRunner(
         subtitle: String,
         negativeButtonText: String,
         cryptoObject: BiometricPrompt.CryptoObject
-    ): BiometricPrompt.CryptoObject = suspendCancellableCoroutine { cont ->
-        val executor = ContextCompat.getMainExecutor(activity)
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                if (!cont.isActive) return
-                val authenticated = result.cryptoObject
-                if (authenticated == null) {
+    ): BiometricPrompt.CryptoObject = withContext(Dispatchers.Main.immediate) {
+        if (activity.isFinishing || activity.isDestroyed) {
+            throw HardwareSecurityException.BiometricAuthenticationFailed(
+                "Activity is not active for biometric authentication"
+            )
+        }
+        suspendCancellableCoroutine { cont ->
+            val executor = ContextCompat.getMainExecutor(activity)
+            val callback = object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    if (!cont.isActive) return
+                    val authenticated = result.cryptoObject
+                    if (authenticated == null) {
+                        cont.resumeWithException(
+                            HardwareSecurityException.BiometricAuthenticationFailed(
+                                "Authentication succeeded without bound CryptoObject"
+                            )
+                        )
+                    } else {
+                        cont.resume(authenticated)
+                    }
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    if (!cont.isActive) return
                     cont.resumeWithException(
                         HardwareSecurityException.BiometricAuthenticationFailed(
-                            "Authentication succeeded without bound CryptoObject"
+                            "Biometric auth error ($errorCode): $errString"
                         )
                     )
-                } else {
-                    cont.resume(authenticated)
+                }
+
+                override fun onAuthenticationFailed() {
+                    // System prompt remains open for retry; do not fail coroutine prematurely.
                 }
             }
 
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                if (!cont.isActive) return
-                cont.resumeWithException(
-                    HardwareSecurityException.BiometricAuthenticationFailed(
-                        "Biometric auth error ($errorCode): $errString"
-                    )
-                )
-            }
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setNegativeButtonText(negativeButtonText)
+                .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
+                .setConfirmationRequired(true)
+                .build()
 
-            override fun onAuthenticationFailed() {
-                // System prompt remains open for retry; do not fail coroutine prematurely.
-            }
+            val prompt = BiometricPrompt(activity, executor, callback)
+            cont.invokeOnCancellation { prompt.cancelAuthentication() }
+            prompt.authenticate(promptInfo, cryptoObject)
         }
-
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setNegativeButtonText(negativeButtonText)
-            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_STRONG)
-            .setConfirmationRequired(true)
-            .build()
-
-        val prompt = BiometricPrompt(activity, executor, callback)
-        cont.invokeOnCancellation { prompt.cancelAuthentication() }
-        prompt.authenticate(promptInfo, cryptoObject)
     }
 }

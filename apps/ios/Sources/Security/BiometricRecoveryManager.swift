@@ -93,6 +93,37 @@ public final class BiometricRecoveryManager {
         state = .valid
     }
 
+    public var plainBannerTitle: String {
+        switch state {
+        case .valid:
+            return ""
+        case .biometryNotEnrolled:
+            return "Enable \(biometryDisplayName) to Sign"
+        case .biometryLockedOut:
+            return "\(biometryDisplayName) Temporarily Locked"
+        case .biometryEnrollmentChanged:
+            return "\(biometryDisplayName) Changed — Restore Needed"
+        }
+    }
+
+    public func plainRecoveryGuidance(for mode: PocketMode) -> String {
+        switch state {
+        case .valid:
+            return ""
+        case .biometryNotEnrolled:
+            return "Turn on \(biometryDisplayName) in iPhone Settings to approve and send transactions."
+        case .biometryLockedOut:
+            return "Unlock your iPhone with your passcode to re-enable \(biometryDisplayName)."
+        case .biometryEnrollmentChanged:
+            switch mode {
+            case .standardEOA:
+                return "Your \(biometryDisplayName) settings changed, so your wallet key was locked for safety. Open Activity → Restore Offline with your backup file to unlock it with your current \(biometryDisplayName)."
+            case .smartAccountP256:
+                return "Your \(biometryDisplayName) settings changed, so your hardware wallet key was locked for safety. Use your offline Ledger backup wallet to link this iPhone again."
+            }
+        }
+    }
+
     public func recoveryGuidance(for mode: PocketMode) -> String {
         switch mode {
         case .standardEOA:

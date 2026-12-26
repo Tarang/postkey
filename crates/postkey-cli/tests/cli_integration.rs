@@ -78,10 +78,12 @@ fn cli_usage_error_exits_2_and_zero_signer_dep() {
         "SECURITY VIOLATION: postkey-cli MUST have ZERO dependency on postkey-signer!"
     );
 
-    // Reject plaintext HTTP prefix bypasses (`http://localhost.evil.com`, `http://127.0.0.1.evil.com`)!
+    // Reject plaintext HTTP prefix bypasses, embedded creds, query strings, and fragments!
     assert!(postkey_cli::WorkerClient::new("http://localhost.evil.com".into(), "tok".into()).is_err());
     assert!(postkey_cli::WorkerClient::new("http://127.0.0.1.attacker.io".into(), "tok".into()).is_err());
     assert!(postkey_cli::WorkerClient::new("http://user:pass@localhost:8787".into(), "tok".into()).is_err());
+    assert!(postkey_cli::WorkerClient::new("https://postkey.example.workers.dev?foo=bar".into(), "tok".into()).is_err());
+    assert!(postkey_cli::WorkerClient::new("https://postkey.example.workers.dev#frag".into(), "tok".into()).is_err());
     assert!(postkey_cli::WorkerClient::new("http://127.0.0.1:8787".into(), "tok".into()).is_ok());
     assert!(postkey_cli::WorkerClient::new("https://postkey.example.workers.dev".into(), "tok".into()).is_ok());
 }
@@ -351,4 +353,69 @@ async fn cli_parses_live_worker_inspect_enum_and_unpaired_portfolio_usd_estimate
     let text4 = String::from_utf8(o4).unwrap();
     assert!(text4.contains("Pocket unpaired (unpaired) frozen=false"));
     assert!(text4.contains("~$12.50"));
+}
+
+#[tokio::test]
+async fn cli_wait_retries_transient_503_and_rejects_redirects_and_auth_immediately() {
+    std::env::set_var("POSTKEY_TOKEN", "pk_scoped_test_token");
+
+    // 1. `--wait` recovers from a transient 503 and succeeds on the next poll (stdout remains pure JSON!)
+    let confirmed_body = serde_json::json!({
+        "approval_id": "a_retry",
+        "quote_id": "q_retry",
+        "request_code": "22-OWL-GOLD",
+        "state": "CONFIRMED",
+        "chain": "base-sepolia",
+        "chain_id": 84532,
+        "action": "transfer",
+        "poll_after_ms": 200,
+        "expires_at": 1800000000
+    })
+    .to_string();
+    let (u, _) = spawn_mock_worker(vec![
+        MockReply {
+            status: 503,
+            body: r#"{"error":{"code":"INTERNAL_ERROR","message":"temporary edge blip","retryable":true}}"#.into(),
+        },
+        MockReply {
+            status: 200,
+            body: confirmed_body,
+        },
+    ])
+    .await;
+    let cli = Cli::try_parse_from([
+        "postkey", "--json", "--worker-url", &u, "status", "a_retry", "--wait", "--timeout-secs", "10",
+    ])
+    .unwrap();
+    let (mut o, mut e) = (Vec::new(), Vec::new());
+    let code = run_cli(cli, &mut o, &mut e).await;
+    assert_eq!(code, CliExitCode::Ok);
+    let parsed: serde_json::Value = serde_json::from_slice(&o).unwrap();
+    assert_eq!(parsed["state"], "CONFIRMED");
+    assert!(String::from_utf8(e).unwrap().contains("retrying"));
+
+    // 2. `--wait` fails IMMEDIATELY on 401 TOKEN_EXPIRED (exit 17, zero retry delay!)
+    let (u2, _) = spawn_mock_worker(vec![MockReply {
+        status: 401,
+        body: r#"{"error":{"code":"TOKEN_EXPIRED","message":"expired"}}"#.into(),
+    }])
+    .await;
+    let cli2 = Cli::try_parse_from([
+        "postkey", "--json", "--worker-url", &u2, "status", "a_retry", "--wait", "--timeout-secs", "10",
+    ])
+    .unwrap();
+    let (mut o2, mut e2) = (Vec::new(), Vec::new());
+    assert_eq!(run_cli(cli2, &mut o2, &mut e2).await.code(), 17);
+
+    // 3. HTTP 302 redirect returns REDIRECT_REJECTED cleanly
+    let (u3, _) = spawn_mock_worker(vec![MockReply {
+        status: 302,
+        body: String::new(),
+    }])
+    .await;
+    let cli3 = Cli::try_parse_from(["postkey", "--json", "--worker-url", &u3, "balance"]).unwrap();
+    let (mut o3, mut e3) = (Vec::new(), Vec::new());
+    assert_eq!(run_cli(cli3, &mut o3, &mut e3).await.code(), 1);
+    let v3: serde_json::Value = serde_json::from_slice(&o3).unwrap();
+    assert_eq!(v3["error"]["code"], "REDIRECT_REJECTED");
 }

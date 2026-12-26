@@ -356,13 +356,15 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
         }
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let keyRef = item else {
+        guard status == errSecSuccess,
+              let keyRef = item,
+              CFGetTypeID(keyRef) == SecKeyGetTypeID() else {
             if status == errSecItemNotFound || status == errSecAuthFailed {
                 throw SecurityError.biometrySetChangedRequiresRecovery
             }
             throw SecurityError.keychainOperationFailed(status)
         }
-        // CoreFoundation SecKeyRef verified by kSecClassKey query.
+        // CoreFoundation SecKeyRef verified via CFGetTypeID == SecKeyGetTypeID().
         return (keyRef as! SecKey)
     }
 

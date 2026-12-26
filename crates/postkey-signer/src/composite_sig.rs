@@ -190,10 +190,16 @@ pub fn verify_composite_signature(
     let m_prime = build_composite_prehash(transcript_cbor);
 
     // Half 1: Ed25519 strict verification (rejects small-subgroup / malleable signatures)
-    let ed_pk_arr: [u8; 32] = pk.ed25519.as_slice().try_into().unwrap();
+    let ed_pk_arr: [u8; 32] = pk
+        .ed25519
+        .as_slice()
+        .try_into()
+        .map_err(|_| SignerError::InvalidKey("Ed25519 pk must be 32 bytes".into()))?;
     let ed_vk = EdVerifyingKey::from_bytes(&ed_pk_arr)
         .map_err(|e| SignerError::InvalidKey(format!("invalid Ed25519 pk: {e}")))?;
-    let ed_sig_arr: [u8; 64] = composite_sig[..ED25519_SIG_LEN].try_into().unwrap();
+    let ed_sig_arr: [u8; 64] = composite_sig[..ED25519_SIG_LEN]
+        .try_into()
+        .map_err(|_| SignerError::VerificationFailed("Ed25519 sig must be 64 bytes".into()))?;
     let ed_sig = EdSignature::from_bytes(&ed_sig_arr);
     let ed_ok = ed_vk.verify_strict(&m_prime, &ed_sig).is_ok();
 

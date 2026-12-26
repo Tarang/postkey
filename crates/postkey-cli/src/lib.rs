@@ -187,6 +187,7 @@ pub enum CliError {
         exit_code: CliExitCode,
         code: String,
         message: String,
+        retryable: bool,
     },
 }
 
@@ -197,11 +198,27 @@ impl CliError {
         }
     }
 
+    pub fn is_transient_retryable(&self) -> bool {
+        match self {
+            CliError::Exit { retryable, .. } => *retryable,
+        }
+    }
+
     pub fn transport(msg: impl Into<String>) -> Self {
         Self::Exit {
             exit_code: CliExitCode::TransportOrInternalError,
             code: "TRANSPORT_ERROR".to_string(),
             message: msg.into(),
+            retryable: true,
+        }
+    }
+
+    pub fn invalid_response(msg: impl Into<String>) -> Self {
+        Self::Exit {
+            exit_code: CliExitCode::TransportOrInternalError,
+            code: "INVALID_RESPONSE".to_string(),
+            message: msg.into(),
+            retryable: false,
         }
     }
 
@@ -210,6 +227,7 @@ impl CliError {
             exit_code: CliExitCode::AuthRequired,
             code: "AUTH_REQUIRED".to_string(),
             message: msg.into(),
+            retryable: false,
         }
     }
 
@@ -218,31 +236,68 @@ impl CliError {
             exit_code: CliExitCode::UnsupportedOperation,
             code: "UNSUPPORTED_OPERATION".to_string(),
             message: msg.into(),
+            retryable: false,
         }
     }
 
     pub fn from_worker(status: StatusCode, body: &str) -> Self {
+        if status.is_redirection() {
+            return Self::Exit {
+                exit_code: CliExitCode::TransportOrInternalError,
+                code: "REDIRECT_REJECTED".to_string(),
+                message: format!(
+                    "Worker returned HTTP {} redirect (redirects are refused to protect Bearer credentials)",
+                    status.as_u16()
+                ),
+                retryable: false,
+            };
+        }
         if let Ok(env) = serde_json::from_str::<WorkerErrorEnvelope>(body) {
             let exit_code = CliExitCode::from_worker_error_code(&env.error.code);
+            let retryable = env.error.retryable.unwrap_or(status.is_server_error())
+                && exit_code == CliExitCode::TransportOrInternalError;
             return Self::Exit {
                 exit_code,
                 code: env.error.code,
                 message: env.error.message,
+                retryable,
             };
         }
-        let (exit_code, code) = match status {
+        let (exit_code, code, retryable) = match status {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
-                (CliExitCode::AuthRequired, "AUTH_REQUIRED")
+                (CliExitCode::AuthRequired, "AUTH_REQUIRED", false)
             }
+            StatusCode::GONE => (CliExitCode::ExpiredUnsigned, "EXPIRED_UNSIGNED", false),
+            StatusCode::LOCKED => (CliExitCode::WalletFrozen, "WALLET_FROZEN", false),
+            StatusCode::TOO_MANY_REQUESTS => (CliExitCode::PolicyBlocked, "AGENT_COOLDOWN", false),
             StatusCode::NOT_IMPLEMENTED => {
-                (CliExitCode::UnsupportedOperation, "UNSUPPORTED_OPERATION")
+                (CliExitCode::UnsupportedOperation, "UNSUPPORTED_OPERATION", false)
             }
-            _ => (CliExitCode::TransportOrInternalError, "HTTP_ERROR"),
+            s if s.is_server_error() => {
+                (CliExitCode::TransportOrInternalError, "HTTP_SERVER_ERROR", true)
+            }
+            _ => (CliExitCode::TransportOrInternalError, "HTTP_ERROR", false),
         };
         Self::Exit {
             exit_code,
             code: code.to_string(),
             message: format!("Worker returned HTTP {}: {}", status.as_u16(), body.trim()),
+            retryable,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenStorageBackend {
+    OsKeychain,
+    OwnerOnlyFile,
+}
+
+impl TokenStorageBackend {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OsKeychain => "os_keychain",
+            Self::OwnerOnlyFile => "file_0600",
         }
     }
 }
@@ -252,27 +307,60 @@ pub struct SavedCliConfig {
     pub worker_url: String,
 }
 
-fn config_file_path() -> Result<PathBuf, CliError> {
-    let base = std::env::var_os("POSTKEY_CONFIG_DIR")
+fn config_dir_path() -> Result<PathBuf, CliError> {
+    std::env::var_os("POSTKEY_CONFIG_DIR")
         .map(PathBuf::from)
         .or_else(|| {
             std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").join("postkey"))
         })
-        .ok_or_else(|| CliError::transport("could not determine config directory"))?;
-    Ok(base.join("config.json"))
+        .ok_or_else(|| CliError::invalid_response("could not determine config directory"))
+}
+
+fn config_file_path() -> Result<PathBuf, CliError> {
+    Ok(config_dir_path()?.join("config.json"))
+}
+
+fn credentials_file_path() -> Result<PathBuf, CliError> {
+    Ok(config_dir_path()?.join("credentials"))
+}
+
+fn write_owner_only_file(path: &std::path::Path, contents: &[u8]) -> Result<(), CliError> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| CliError::invalid_response(format!("failed to create config dir: {e}")))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| CliError::invalid_response(format!("failed to open {}: {e}", path.display())))?;
+        let _ = f.set_permissions(std::fs::Permissions::from_mode(0o600));
+        f.write_all(contents)
+            .map_err(|e| CliError::invalid_response(format!("failed to write {}: {e}", path.display())))?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, contents)
+            .map_err(|e| CliError::invalid_response(format!("failed to write {}: {e}", path.display())))?;
+    }
+    Ok(())
 }
 
 pub fn save_config(cfg: &SavedCliConfig) -> Result<(), CliError> {
     let path = config_file_path()?;
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| CliError::transport(format!("failed to create config dir: {e}")))?;
-    }
     let data = serde_json::to_string_pretty(cfg)
-        .map_err(|e| CliError::transport(format!("config serialize failed: {e}")))?;
-    std::fs::write(&path, data)
-        .map_err(|e| CliError::transport(format!("failed to write config: {e}")))?;
-    Ok(())
+        .map_err(|e| CliError::invalid_response(format!("config serialize failed: {e}")))?;
+    write_owner_only_file(&path, data.as_bytes())
 }
 
 pub fn load_config() -> Option<SavedCliConfig> {
@@ -282,16 +370,25 @@ pub fn load_config() -> Option<SavedCliConfig> {
 }
 
 /// Store bearer token in the OS keychain (`macOS Keychain` / `Secret Service` / `Credential Manager`).
-pub fn store_bearer_token(token: &str) -> Result<(), CliError> {
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
-        .map_err(|e| CliError::transport(format!("OS keychain init failed: {e}")))?;
-    entry
-        .set_password(token)
-        .map_err(|e| CliError::transport(format!("OS keychain store failed: {e}")))?;
-    Ok(())
+/// Falls back cleanly to an owner-only `0600` file (`~/.config/postkey/credentials`) on headless
+/// Linux / SSH environments where no OS keyring daemon is running.
+pub fn store_bearer_token(token: &str) -> Result<TokenStorageBackend, CliError> {
+    let keychain_res = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
+        .and_then(|entry| entry.set_password(token));
+    if keychain_res.is_ok() {
+        // Remove any stale fallback file if OS keychain succeeded
+        if let Ok(cred_path) = credentials_file_path() {
+            let _ = std::fs::remove_file(cred_path);
+        }
+        return Ok(TokenStorageBackend::OsKeychain);
+    }
+    let cred_path = credentials_file_path()?;
+    write_owner_only_file(&cred_path, token.as_bytes())?;
+    Ok(TokenStorageBackend::OwnerOnlyFile)
 }
 
-/// Load bearer token from `POSTKEY_TOKEN` env var (for headless bots/CI) or OS keychain.
+/// Load bearer token from `POSTKEY_TOKEN` env var (for headless bots/CI), OS keychain,
+/// or owner-only `0600` credentials fallback file.
 pub fn load_bearer_token() -> Result<String, CliError> {
     if let Ok(tok) = std::env::var("POSTKEY_TOKEN") {
         let trimmed = tok.trim();
@@ -299,16 +396,25 @@ pub fn load_bearer_token() -> Result<String, CliError> {
             return Ok(trimmed.to_string());
         }
     }
-    let entry = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT)
-        .map_err(|e| CliError::auth_required(format!("OS keychain unavailable ({e}); run `postkey login` or set POSTKEY_TOKEN")))?;
-    let tok = entry
-        .get_password()
-        .map_err(|_| CliError::auth_required("Not authenticated. Run `postkey login` or set POSTKEY_TOKEN."))?;
-    let trimmed = tok.trim();
-    if trimmed.is_empty() {
-        return Err(CliError::auth_required("Stored bearer token is empty; run `postkey login`."));
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
+        if let Ok(tok) = entry.get_password() {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
     }
-    Ok(trimmed.to_string())
+    if let Ok(cred_path) = credentials_file_path() {
+        if let Ok(tok) = std::fs::read_to_string(cred_path) {
+            let trimmed = tok.trim();
+            if !trimmed.is_empty() {
+                return Ok(trimmed.to_string());
+            }
+        }
+    }
+    Err(CliError::auth_required(
+        "Not authenticated. Run `postkey login` or set POSTKEY_TOKEN.",
+    ))
 }
 
 /// Generate a cryptographically random UUIDv4-formatted `Idempotency-Key`.
@@ -348,9 +454,14 @@ impl WorkerClient {
             ),
             _ => false,
         };
-        if !is_safe_scheme || !parsed.username().is_empty() || parsed.password().is_some() {
-            return Err(CliError::transport(
-                "Worker URL must use https:// (or http://localhost / http://127.0.0.1 / http://[::1] for local dev) without embedded credentials",
+        if !is_safe_scheme
+            || !parsed.username().is_empty()
+            || parsed.password().is_some()
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return Err(CliError::invalid_response(
+                "Worker URL must use https:// (or http://localhost / http://127.0.0.1 / http://[::1] for local dev) without embedded credentials, query strings, or fragments",
             ));
         }
         let clean_base = base_url.trim().trim_end_matches('/').to_string();
@@ -479,7 +590,9 @@ impl WorkerClient {
     }
 
     /// Poll `GET /v1/approvals/:id` until terminal/confirmed state, `SUBMISSION_UNKNOWN`,
-    /// or timeout. Diagnostics go strictly to `stderr` so `stdout` remains pure `--json`.
+    /// or timeout. Automatically retries transient network / HTTP 5xx errors with capped
+    /// backoff until `timeout_secs` elapses. Diagnostics go strictly to `stderr` so `stdout`
+    /// remains pure `--json`.
     pub async fn wait_for_approval(
         &self,
         approval_id: &str,
@@ -488,9 +601,33 @@ impl WorkerClient {
     ) -> Result<ApprovalResponse, CliError> {
         let deadline = Instant::now() + Duration::from_secs(timeout_secs);
         let mut last_state: Option<ApprovalState> = None;
+        let mut transient_attempts: u32 = 0;
 
         loop {
-            let status = self.get_approval(approval_id).await?;
+            let status = match self.get_approval(approval_id).await {
+                Ok(s) => {
+                    transient_attempts = 0;
+                    s
+                }
+                Err(err) if err.is_transient_retryable() => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Err(err);
+                    }
+                    let shift = transient_attempts.min(3);
+                    let backoff_ms = (1_000u64 << shift).min(5_000);
+                    transient_attempts = transient_attempts.saturating_add(1);
+                    let _ = writeln!(
+                        stderr,
+                        "[postkey] transient poll error ({err}); retrying in {}ms...",
+                        backoff_ms
+                    );
+                    let remaining = deadline.saturating_duration_since(now);
+                    tokio::time::sleep(Duration::from_millis(backoff_ms).min(remaining)).await;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
             if last_state != Some(status.state) {
                 let _ = writeln!(
                     stderr,
@@ -513,11 +650,13 @@ impl WorkerClient {
                 _ => {}
             }
 
-            if Instant::now() >= deadline {
+            let now = Instant::now();
+            if now >= deadline {
                 return Ok(status);
             }
             let wait_ms = status.poll_after_ms.clamp(200, 5_000);
-            tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+            let remaining = deadline.saturating_duration_since(now);
+            tokio::time::sleep(Duration::from_millis(wait_ms).min(remaining)).await;
         }
     }
 }
@@ -568,7 +707,7 @@ async fn parse_json_response<T: serde::de::DeserializeOwned>(
         return Err(CliError::from_worker(status, &body));
     }
     serde_json::from_str(&body)
-        .map_err(|e| CliError::transport(format!("invalid JSON from Worker: {e}")))
+        .map_err(|e| CliError::invalid_response(format!("invalid JSON from Worker: {e}")))
 }
 
 fn resolve_worker_url(cli_override: Option<String>) -> Result<String, CliError> {
@@ -631,53 +770,78 @@ async fn execute_command(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> Result<CliExitCode, CliError> {
-    if let Commands::Login { url } = command {
-        let worker_url = url
-            .or(worker_url_opt)
-            .or_else(|| load_config().map(|c| c.worker_url))
-            .ok_or_else(|| {
-                CliError::transport("Provide --url https://your-worker.workers.dev for `postkey login`")
+    let command = match command {
+        Commands::Login { url } => {
+            let worker_url = url
+                .or(worker_url_opt)
+                .or_else(|| load_config().map(|c| c.worker_url))
+                .ok_or_else(|| {
+                    CliError::invalid_response(
+                        "Provide --url https://your-worker.workers.dev for `postkey login`",
+                    )
+                })?;
+            // Validate URL scheme & absence of embedded creds/query/fragment
+            let _ = WorkerClient::new(worker_url.clone(), "validate".to_string())?;
+            let token = match std::env::var("POSTKEY_TOKEN")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                Some(env_tok) => env_tok,
+                None => {
+                    let _ = write!(
+                        stderr,
+                        "Paste Postkey scoped Bearer token (will be stored in OS keychain): "
+                    );
+                    let _ = stderr.flush();
+                    let mut line = String::new();
+                    io::stdin()
+                        .lock()
+                        .read_line(&mut line)
+                        .map_err(|e| CliError::invalid_response(format!("stdin read failed: {e}")))?;
+                    line.trim().to_string()
+                }
+            };
+            if token.is_empty() {
+                return Err(CliError::auth_required(
+                    "Bearer token cannot be empty (pipe token on stdin or set POSTKEY_TOKEN)",
+                ));
+            }
+            save_config(&SavedCliConfig {
+                worker_url: worker_url.clone(),
             })?;
-        // Validate URL scheme
-        let _ = WorkerClient::new(worker_url.clone(), "validate".to_string())?;
-        let token = if let Ok(env_tok) = std::env::var("POSTKEY_TOKEN") {
-            env_tok.trim().to_string()
-        } else {
-            let _ = write!(stderr, "Paste Postkey scoped Bearer token (will be stored in OS keychain): ");
-            let _ = stderr.flush();
-            let mut line = String::new();
-            io::stdin()
-                .lock()
-                .read_line(&mut line)
-                .map_err(|e| CliError::transport(format!("stdin read failed: {e}")))?;
-            line.trim().to_string()
-        };
-        if token.is_empty() {
-            return Err(CliError::auth_required("Bearer token cannot be empty"));
+            let backend = store_bearer_token(&token)?;
+            if backend == TokenStorageBackend::OwnerOnlyFile {
+                let _ = writeln!(
+                    stderr,
+                    "[postkey] OS keychain unavailable; stored Bearer token in owner-only (0600) credentials file."
+                );
+            }
+            if json {
+                let out = serde_json::json!({
+                    "status": "authenticated",
+                    "worker_url": worker_url,
+                    "storage": backend.as_str()
+                });
+                let _ = writeln!(stdout, "{out}");
+            } else {
+                let _ = writeln!(
+                    stdout,
+                    "Authenticated to {worker_url} (token saved via {}).",
+                    backend.as_str()
+                );
+            }
+            return Ok(CliExitCode::Ok);
         }
-        save_config(&SavedCliConfig {
-            worker_url: worker_url.clone(),
-        })?;
-        store_bearer_token(&token)?;
-        if json {
-            let out = serde_json::json!({
-                "status": "authenticated",
-                "worker_url": worker_url,
-                "storage": "os_keychain"
-            });
-            let _ = writeln!(stdout, "{out}");
-        } else {
-            let _ = writeln!(stdout, "Authenticated to {worker_url} (token saved in OS keychain).");
-        }
-        return Ok(CliExitCode::Ok);
-    }
+        other => other,
+    };
 
     let worker_url = resolve_worker_url(worker_url_opt)?;
     let token = load_bearer_token()?;
     let client = WorkerClient::new(worker_url, token)?;
 
     match command {
-        Commands::Login { .. } => unreachable!(),
+        Commands::Login { .. } => Ok(CliExitCode::Ok),
         Commands::Balance { chain } => {
             let res = client.get_portfolio(chain.as_deref()).await?;
             emit_result(&res, json, stdout, |p, w| {

@@ -119,9 +119,11 @@ data class PendingOAuthConsentDto(
     @SerialName("client_id") val clientId: String,
     @SerialName("client_name") val clientName: String,
     @SerialName("redirect_uri") val redirectUri: String,
-    @SerialName("redirect_host") val redirectHost: String,
+    @SerialName("redirect_host") val redirectHost: String = "",
     val scopes: List<String>,
-    @SerialName("requested_at") val requestedAt: Long,
+    @SerialName("verification_code") val verificationCode: String? = null,
+    @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("requested_at") val requestedAt: Long? = null,
     @SerialName("expires_at") val expiresAt: Long
 )
 
@@ -163,8 +165,9 @@ data class FreezeRequest(
 @Serializable
 data class SubmittedTxSummaryDto(
     @SerialName("approval_id") val approvalId: String,
-    @SerialName("tx_hash") val txHash: String,
-    @SerialName("chain_id") val chainId: Long,
+    @SerialName("tx_hash") val txHash: String? = null,
+    val chain: String? = null,
+    @SerialName("chain_id") val chainId: Long? = null,
     val nonce: Long? = null,
     val state: String
 )
@@ -230,10 +233,13 @@ data class DeviceEventsResponse(
 @Serializable
 data class WorkerEventDto(
     val seq: Long,
-    val type: String,
+    @SerialName("event_type") val eventType: String,
     @SerialName("created_at") val createdAt: Long,
-    @SerialName("approval_id") val approvalId: String? = null,
-    @SerialName("event_hash") val eventHash: String
+    @SerialName("event_hash") val eventHash: String,
+    @SerialName("prev_hash") val prevHash: String? = null,
+    val actor: String? = null,
+    @SerialName("payload_json") val payloadJson: String? = null,
+    @SerialName("approval_id") val approvalId: String? = null
 )
 
 @Serializable
@@ -248,12 +254,58 @@ data class WorkerErrorBody(
     val retryable: Boolean? = null
 )
 
+@Serializable
+data class CreateAgentTokenRequest(
+    val name: String,
+    @SerialName("client_id") val clientId: String? = null,
+    val scopes: List<String>,
+    @SerialName("expires_in_seconds") val expiresInSeconds: Long? = null
+)
+
+@Serializable
+data class MintedAgentTokenResponse(
+    @SerialName("token_id") val tokenId: String,
+    @SerialName("client_id") val clientId: String,
+    val token: String,
+    val name: String,
+    val scopes: List<String>,
+    @SerialName("expires_at") val expiresAt: Long? = null,
+    @SerialName("created_at") val createdAt: Long
+)
+
+@Serializable
+data class AgentTokenSummaryDto(
+    @SerialName("token_id") val tokenId: String,
+    @SerialName("token_type") val tokenType: String = "static",
+    @SerialName("client_id") val clientId: String,
+    val name: String,
+    val scopes: List<String> = emptyList(),
+    val revoked: Boolean = false,
+    @SerialName("expires_at") val expiresAt: Long? = null,
+    @SerialName("created_at") val createdAt: Long = 0L,
+    @SerialName("revoked_at") val revokedAt: Long? = null
+)
+
+@Serializable
+data class ListAgentTokensResponse(
+    val tokens: List<AgentTokenSummaryDto> = emptyList()
+)
+
 /**
  * Allowed OAuth scopes per DESIGN.md §7.1 & #10.
  * Signing, approval, policy mutation, device registration, and vault scopes are FORBIDDEN.
  */
 object AllowedOAuthScopes {
     val ALLOWED: Set<String> = setOf(
+        "portfolio:read",
+        "inspect:read",
+        "quote:create",
+        "approval:request",
+        "approval:read",
+        "approval:cancel"
+    )
+
+    val DEFAULT_AGENT_SCOPES: List<String> = listOf(
         "portfolio:read",
         "inspect:read",
         "quote:create",

@@ -468,4 +468,38 @@ fn unicode_tag_smuggling_and_exact_approve_spend_limits_and_oracle_clamp() {
         .block_reasons
         .iter()
         .any(|r| matches!(r, PolicyBlockReason::OracleSlippageHardBlocked { .. })));
+
+    // 5. Gas ceiling u128 overflow check (u128::MAX - 1) must NOT panic; $0 ceiling with $0 fee must NOT falsely warn!
+    let huge_limits = postkey_policy::LimitConfig {
+        max_fee_usd_limit: UsdMicros::from_micros(u128::MAX),
+        ..postkey_policy::LimitConfig::default()
+    };
+    let gas_dummy = postkey_evm::EvmGasBreakdown {
+        l2_max_fee_wei: AtomicAmount::from_u64(100),
+        estimated_l1_data_fee_wei: AtomicAmount::ZERO,
+        total_max_fee_wei: AtomicAmount::from_u64(100),
+    };
+    let huge_check = postkey_policy::limits::check_gas_ceiling(
+        &gas_dummy,
+        None,
+        &huge_limits,
+        ChainId::BASE,
+        Some(UsdMicros::from_micros(u128::MAX - 1)),
+    );
+    assert!(huge_check.block_reason.is_none());
+    assert!(huge_check.high_gas_warning);
+
+    let zero_limits = postkey_policy::LimitConfig {
+        max_fee_usd_limit: UsdMicros::ZERO,
+        ..postkey_policy::LimitConfig::default()
+    };
+    let zero_check = postkey_policy::limits::check_gas_ceiling(
+        &gas_dummy,
+        None,
+        &zero_limits,
+        ChainId::BASE,
+        Some(UsdMicros::ZERO),
+    );
+    assert!(zero_check.block_reason.is_none());
+    assert!(!zero_check.high_gas_warning);
 }

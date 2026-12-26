@@ -86,6 +86,14 @@ public final class LocalPolicyStore {
         persist()
     }
 
+    /// Clears an unfinished, unverified wallet during onboarding so the user can navigate Back
+    /// before funding. Refuses to clear any verified wallet.
+    public func clearUnverifiedPocket() {
+        guard let config = state.pocketConfig, !config.isBackupVerified else { return }
+        state.pocketConfig = nil
+        persist()
+    }
+
     public func savePairedWorker(_ worker: PairedWorkerConfig) {
         state.pairedWorker = worker
         persist()

@@ -2,11 +2,13 @@ import SwiftUI
 
 /// Strict 3-Section Clear-Signing Approval Sheet (DESIGN.md §5.1).
 ///
-/// Layout invariants:
-/// 1. Section 1 — Guaranteed On-Chain Constraints (decoded strictly locally from tx bytes via `PostkeyCore`).
+/// SECURITY INVARIANTS PRESERVED 100%:
+/// 1. Section 1 — Guaranteed On-Chain Constraints (decoded strictly locally from raw tx bytes via `PostkeyCore`).
 /// 2. Section 2 — Estimated Outcome & Independent Checks (secondary RPC + price check + anti-poisoning alert).
 /// 3. Section 3 — Untrusted Agent Context (ALWAYS collapsed by default & visually muted at bottom).
 /// 4. Plain Request Code (ZERO green security shield!) + Biometric Approve / Reject actions.
+/// 5. Full 42-char `MiddleHighlightAddressView` with MIDDLE 16 chars highlighted for new/poisoned recipients.
+/// 6. Modal sheet ALWAYS has top-left Close button and adaptive foldable width!
 public struct ApprovalSheetView: View {
     @Bindable public var viewModel: ApprovalInboxViewModel
     public let model: ClearSigningDisplayModel
@@ -17,74 +19,81 @@ public struct ApprovalSheetView: View {
 
     public var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    if viewModel.isLocallyFrozen {
-                        freezeBlockedBanner
-                    }
+            AdaptivePageContainer(spacing: 16) {
+                if viewModel.isLocallyFrozen {
+                    PostkeyBanner(
+                        .error,
+                        title: "Wallet Frozen",
+                        message: "All signing is blocked offline on this iPhone."
+                    )
+                }
 
-                    if biometricRecovery.isSigningBlockedByBiometry {
-                        biometryInvalidatedBanner
-                    }
+                if biometricRecovery.isSigningBlockedByBiometry {
+                    PostkeyBanner(
+                        .warning,
+                        title: biometricRecovery.plainBannerTitle,
+                        message: biometricRecovery.plainRecoveryGuidance(for: pocketMode)
+                    )
+                }
 
-                    if case .hardBlock(let reasons) = model.policyDecision {
-                        hardBlockedBanner(reasons: reasons)
-                    }
+                if case .hardBlock(let reasons) = model.policyDecision {
+                    hardBlockedBanner(reasons: reasons)
+                }
 
-                    // SECTION 1: GUARANTEED ON-CHAIN CONSTRAINTS
-                    section1GuaranteedConstraints
+                // SECTION 1: GUARANTEED ON-CHAIN CONSTRAINTS
+                section1GuaranteedConstraints
 
-                    // SECTION 2: ESTIMATED OUTCOME & INDEPENDENT CHECKS
-                    section2EstimatedAndChecks
+                // SECTION 2: ESTIMATED OUTCOME & INDEPENDENT CHECKS
+                section2EstimatedAndChecks
 
-                    // SECTION 3: UNTRUSTED AGENT CONTEXT (COLLAPSED & MUTED AT BOTTOM)
-                    section3UntrustedContext
+                // SECTION 3: UNTRUSTED AGENT CONTEXT (COLLAPSED & MUTED AT BOTTOM)
+                section3UntrustedContext
 
-                    // PLAIN REQUEST CODE (NO GREEN SECURITY SHIELD!)
-                    plainRequestCodeRow
+                // PLAIN REQUEST CODE (NO GREEN SECURITY SHIELD!)
+                plainRequestCodeRow
 
-                    if let err = viewModel.errorMessage {
-                        Text(err)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .padding()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
-                    }
-
+                if let err = viewModel.errorMessage {
+                    PostkeyBanner(.error, title: "Couldn't complete transaction", message: err)
+                }
+            } footer: {
+                StickyActionBar {
                     actionButtons
                 }
-                .padding()
             }
-            .navigationTitle("Review & Sign")
+            .navigationTitle("Review & Approve")
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
+                        .foregroundStyle(PostkeyTheme.textPrimary)
                 }
             }
         }
+        .preferredColorScheme(.dark)
     }
 
     // MARK: - Section 1: Guaranteed On-Chain Constraints
 
     private var section1GuaranteedConstraints: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        PostkeyCard(borderColor: PostkeyTheme.accent.opacity(0.45)) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("1. GUARANTEED ON-CHAIN CONSTRAINTS")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                Text("Decoded strictly on this iPhone from raw transaction bytes")
+                Text("1. GUARANTEED ON-CHAIN DETAILS")
+                    .font(.caption.weight(.bold))
+                    .tracking(0.6)
+                    .foregroundStyle(PostkeyTheme.cyan)
+                Text("Decoded directly on this iPhone from raw transaction bytes")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
             }
 
-            Divider()
+            Divider().overlay(PostkeyTheme.border)
 
             constraintRow(label: "Action", value: model.guaranteed.intent.actionTitle)
-            constraintRow(label: "Network", value: "\(model.guaranteed.chainName) (Chain \(model.guaranteed.chainId))")
+            constraintRow(label: "Network", value: "\(model.guaranteed.chainName) (\(model.guaranteed.chainId))")
             constraintRow(label: "Exact Spend", value: model.guaranteed.spendAmountDisplay, emphasized: true)
-            constraintRow(label: "Canonical Asset", value: model.guaranteed.spendAssetLabel)
+            constraintRow(label: "Token", value: model.guaranteed.spendAssetLabel)
 
             if let minOut = model.guaranteed.minimumReceiveDisplay,
                let minAsset = model.guaranteed.minimumReceiveAssetLabel {
@@ -92,18 +101,18 @@ public struct ApprovalSheetView: View {
             }
 
             if let adapter = model.guaranteed.swapAdapterLabel {
-                constraintRow(label: "Swap Adapter", value: adapter)
+                constraintRow(label: "Swap Router", value: adapter)
             }
 
             if let deadline = model.guaranteed.onChainDeadline {
-                constraintRow(label: "On-Chain Deadline", value: deadline.formatted(date: .abbreviated, time: .standard))
+                constraintRow(label: "Deadline", value: deadline.formatted(date: .abbreviated, time: .standard))
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Recipient")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(PostkeyTheme.textSecondary)
                     Spacer()
                     recipientTrustBadge(model.guaranteed.recipientTrust)
                 }
@@ -115,124 +124,115 @@ public struct ApprovalSheetView: View {
                 )
             }
 
-            Divider()
+            Divider().overlay(PostkeyTheme.border)
 
             constraintRow(label: "Max Total Fee", value: model.guaranteed.maxTotalFeeNativeDisplay)
-            constraintRow(label: "  L2 Gas Max", value: model.guaranteed.l2GasFeeNativeDisplay)
-            constraintRow(label: "  Est. L1 Data Fee", value: model.guaranteed.estimatedL1DataFeeNativeDisplay)
+            constraintRow(label: "  Execution Max", value: model.guaranteed.l2GasFeeNativeDisplay)
+            constraintRow(label: "  Est. Data Fee", value: model.guaranteed.estimatedL1DataFeeNativeDisplay)
             constraintRow(label: "Nonce", value: "#\(model.guaranteed.nonce)")
             constraintRow(label: "Expires", value: model.expiresAt.formatted(date: .omitted, time: .standard))
         }
-        .padding()
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
     // MARK: - Section 2: Estimated Outcome & Independent Checks
 
     private var section2EstimatedAndChecks: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        PostkeyCard {
             VStack(alignment: .leading, spacing: 2) {
-                Text("2. ESTIMATED OUTCOME & INDEPENDENT CHECKS")
-                    .font(.caption.bold())
-                    .foregroundStyle(.secondary)
-                Text("Supporting evidence re-verified on phone — never replaces Section 1")
+                Text("2. INDEPENDENT PHONE CHECKS")
+                    .font(.caption.weight(.bold))
+                    .tracking(0.6)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+                Text("Supporting checks verified on this iPhone — never replaces Section 1")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PostkeyTheme.textMuted)
             }
 
             if let match = model.estimated.antiPoisoningMatch {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label("ADDRESS POISONING WARNING", systemImage: "exclamationmark.triangle.fill")
+                    Label("ADDRESS SPOOFING WARNING", systemImage: "exclamationmark.triangle.fill")
                         .font(.subheadline.bold())
                         .foregroundStyle(.white)
-                    Text("Recipient shares \(match.sharedPrefixCount) leading and \(match.sharedSuffixCount) trailing hex characters with '\(match.similarLabel)' (\(match.source)), but differs in the MIDDLE!")
+                    Text("Recipient shares \(match.sharedPrefixCount) leading and \(match.sharedSuffixCount) trailing characters with '\(match.similarLabel)' (\(match.source)), but differs in the MIDDLE!")
                         .font(.caption)
                         .foregroundStyle(.white)
                     Text("Trusted \(match.similarLabel): \(match.similarAddress)")
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.92))
                 }
-                .padding()
+                .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Color.red, in: RoundedRectangle(cornerRadius: 10))
+                .background(PostkeyTheme.coral, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
-            // Risk warning badges
             if !model.estimated.warnings.isEmpty {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), spacing: 6)], alignment: .leading, spacing: 6) {
                     ForEach(model.estimated.warnings, id: \.self) { warning in
-                        Text(warning.rawValue)
-                            .font(.caption2.bold())
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(warningColor(warning).opacity(0.18), in: Capsule())
-                            .foregroundStyle(warningColor(warning))
+                        PostkeyStatusBadge(warning.rawValue, color: warningColor(warning))
                     }
                 }
             }
 
-            // Balance diffs
             ForEach(model.estimated.balanceDiffs) { diff in
                 HStack {
                     Text(diff.assetSymbol)
                         .font(.subheadline)
+                        .foregroundStyle(PostkeyTheme.textPrimary)
                     Spacer()
                     Text(diff.deltaDisplay)
                         .font(.subheadline.monospacedDigit().bold())
-                        .foregroundStyle(diff.isOutflow ? .red : .green)
+                        .foregroundStyle(diff.isOutflow ? PostkeyTheme.coral : PostkeyTheme.emerald)
                 }
             }
 
             Text(model.estimated.simulationStatus)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PostkeyTheme.textSecondary)
 
             if let blockHash = model.estimated.simulationBlockHash {
-                Text("Pinned Block: \(blockHash.prefix(18))…")
+                Text("Checked block: \(blockHash.prefix(18))…")
                     .font(.system(.caption2, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PostkeyTheme.textMuted)
             }
 
             if let priceSummary = model.estimated.independentPriceCheckSummary {
                 Label(priceSummary, systemImage: "chart.line.uptrend.xyaxis")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    // MARK: - Section 3: Untrusted Agent Context (Collapsed & Muted at Bottom)
+    // MARK: - Section 3: Untrusted Agent Context (ALWAYS Collapsed & Visually Muted at Bottom!)
 
     private var section3UntrustedContext: some View {
-        DisclosureGroup(isExpanded: $viewModel.isUntrustedContextExpanded) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Agent-supplied metadata is UNTRUSTED and CANNOT verify amounts or recipients.")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Text("Agent:")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
-                    Text(model.untrustedContext.sanitizedAgentName)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+        PostkeyCard(background: PostkeyTheme.canvas, borderColor: PostkeyTheme.border.opacity(0.7), padding: 14) {
+            DisclosureGroup(isExpanded: $viewModel.isUntrustedContextExpanded) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Agent text is UNTRUSTED and cannot verify amounts or recipients.")
+                        .font(.caption2)
+                        .foregroundStyle(PostkeyTheme.textMuted)
+                    HStack {
+                        Text("Agent:")
+                            .font(.caption.bold())
+                            .foregroundStyle(PostkeyTheme.textMuted)
+                        Text(model.untrustedContext.sanitizedAgentName)
+                            .font(.caption)
+                            .foregroundStyle(PostkeyTheme.textSecondary)
+                    }
+                    if let reason = model.untrustedContext.sanitizedStatedReason, !reason.isEmpty {
+                        Text("Stated reason: \(reason)")
+                            .font(.caption)
+                            .foregroundStyle(PostkeyTheme.textSecondary)
+                    }
                 }
-                if let reason = model.untrustedContext.sanitizedStatedReason, !reason.isEmpty {
-                    Text("Stated reason: \(reason)")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+                .padding(.top, 6)
+            } label: {
+                Text("3. Untrusted Agent Note (Collapsed)")
+                    .font(.caption)
+                    .foregroundStyle(PostkeyTheme.textMuted)
             }
-            .padding(.top, 6)
-        } label: {
-            Text("3. Untrusted Agent Context (Collapsed)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .padding()
-        .background(Color(.tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
     }
 
     // MARK: - Plain Request Code (Explicitly NO Green Security Shield!)
@@ -241,96 +241,55 @@ public struct ApprovalSheetView: View {
         HStack {
             Text("Request Code")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PostkeyTheme.textSecondary)
             Spacer()
             Text(model.requestCode)
                 .font(.system(.subheadline, design: .monospaced))
+                .foregroundStyle(PostkeyTheme.textPrimary)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(Color.secondary.opacity(0.14), in: RoundedRectangle(cornerRadius: 6))
-                .foregroundStyle(.primary)
+                .padding(.vertical, 5)
+                .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 8))
         }
         .padding(.horizontal, 4)
         .accessibilityLabel("Plain Request Code \(model.requestCode)")
     }
 
-    // MARK: - Actions
+    // MARK: - Sticky Actions
 
     private var actionButtons: some View {
         VStack(spacing: 10) {
             // HARD SECURITY RULE: Never show an active Sign/Approve button when policy hard-blocks!
             if !model.policyDecision.isBlocked {
-                Button {
+                PostkeyPrimaryButton(
+                    "Approve & Send with Face ID",
+                    icon: "faceid",
+                    tint: PostkeyTheme.accent,
+                    isLoading: viewModel.isProcessing
+                ) {
                     Task { await viewModel.approveSelected() }
-                } label: {
-                    HStack {
-                        if viewModel.isProcessing {
-                            ProgressView().tint(.white)
-                        } else {
-                            Image(systemName: "faceid")
-                        }
-                        Text("Approve & Broadcast Directly")
-                            .fontWeight(.semibold)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding()
                 }
-                .buttonStyle(.borderedProminent)
                 .disabled(viewModel.isProcessing || !viewModel.canApprove(model))
             }
 
             HStack(spacing: 10) {
-                Button(role: .destructive) {
+                PostkeySecondaryButton("Reject", foreground: PostkeyTheme.coral) {
                     Task { await viewModel.rejectSelected() }
-                } label: {
-                    Text("Reject")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
                 }
-                .buttonStyle(.bordered)
                 .disabled(viewModel.isProcessing)
 
-                Button {
+                PostkeySecondaryButton("Mute Agent", foreground: PostkeyTheme.textSecondary) {
                     Task { await viewModel.muteSelectedAgent() }
-                } label: {
-                    Text("Mute Agent")
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
                 }
-                .buttonStyle(.bordered)
                 .disabled(viewModel.isProcessing)
             }
         }
     }
 
-    // MARK: - Banners & Helpers
-
-    private var freezeBlockedBanner: some View {
-        Label("LOCAL PANIC FREEZE ACTIVE — All signing is blocked offline on this device.", systemImage: "snowflake")
-            .font(.footnote.bold())
-            .foregroundStyle(.white)
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
-    }
-
-    private var biometryInvalidatedBanner: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("Biometry Enrollment Changed — Recovery Required", systemImage: "exclamationmark.lock.fill")
-                .font(.footnote.bold())
-                .foregroundStyle(.white)
-            Text(biometricRecovery.recoveryGuidance(for: pocketMode))
-                .font(.caption)
-                .foregroundStyle(.white.opacity(0.95))
-        }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange, in: RoundedRectangle(cornerRadius: 12))
-    }
+    // MARK: - Helpers
 
     private func hardBlockedBanner(reasons: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label("HARD-BLOCKED BY LOCAL POLICY (NO SIGN BUTTON)", systemImage: "xmark.octagon.fill")
+        PostkeyCard(background: PostkeyTheme.coral.opacity(0.22), borderColor: PostkeyTheme.coral) {
+            Label("BLOCKED BY PHONE SAFETY POLICY", systemImage: "xmark.octagon.fill")
                 .font(.footnote.bold())
                 .foregroundStyle(.white)
             ForEach(reasons, id: \.self) { reason in
@@ -339,19 +298,17 @@ public struct ApprovalSheetView: View {
                     .foregroundStyle(.white)
             }
         }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func constraintRow(label: String, value: String, emphasized: Bool = false) -> some View {
         HStack(alignment: .top) {
             Text(label)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(PostkeyTheme.textSecondary)
             Spacer()
             Text(value)
                 .font(emphasized ? .subheadline.bold() : .subheadline)
+                .foregroundStyle(PostkeyTheme.textPrimary)
                 .multilineTextAlignment(.trailing)
         }
     }
@@ -360,35 +317,26 @@ public struct ApprovalSheetView: View {
     private func recipientTrustBadge(_ status: RecipientTrustStatus) -> some View {
         switch status {
         case .ownPocket:
-            badgePill("Own Pocket", color: .blue)
+            PostkeyStatusBadge("Own Wallet", color: PostkeyTheme.cyan)
         case .externalVault(let label):
-            badgePill("Self-Transfer · \(label)", color: .indigo)
+            PostkeyStatusBadge("Self-Transfer · \(label)", color: PostkeyTheme.accent)
         case .addressBook(let label):
-            badgePill("Address Book · \(label)", color: .green)
+            PostkeyStatusBadge("Contact · \(label)", color: PostkeyTheme.emerald)
         case .knownOutboundHistory:
-            badgePill("Prior Outbound", color: .teal)
+            PostkeyStatusBadge("Past Recipient", color: PostkeyTheme.cyan)
         case .newRecipient:
-            badgePill("NEW RECIPIENT", color: .orange)
+            PostkeyStatusBadge("NEW RECIPIENT", color: PostkeyTheme.amber)
         }
-    }
-
-    private func badgePill(_ text: String, color: Color) -> some View {
-        Text(text)
-            .font(.caption2.bold())
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(color.opacity(0.18), in: Capsule())
-            .foregroundStyle(color)
     }
 
     private func warningColor(_ code: PolicyWarningCode) -> Color {
         switch code {
         case .poisoningSuspected, .priceSlippageExceeded, .homoglyphDetected:
-            return .red
+            return PostkeyTheme.coral
         case .newRecipient, .unverifiedContract, .priceUnavailable, .secondaryRpcUnavailable, .highFeeRatio, .quoteStaleRequoteRequired:
-            return .orange
+            return PostkeyTheme.amber
         case .selfTransferExternalVault, .usdtLegacyZeroReset:
-            return .blue
+            return PostkeyTheme.cyan
         }
     }
 }

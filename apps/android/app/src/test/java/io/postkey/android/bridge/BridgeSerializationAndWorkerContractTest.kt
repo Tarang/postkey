@@ -501,6 +501,70 @@ class BridgeSerializationAndWorkerContractTest {
         )
         assertFalse(decisionJson.contains("signed_tx"))
         assertTrue(AllowedOAuthScopes.forbiddenScopesIn(validConsent.scopes).isEmpty())
+
+        // CRITICAL (#130.1 & #130.3): Verify exact live Cloudflare Worker JSON schemas for inbox consents,
+        // freeze pending_submitted_txs, device events, and CIMD client_id URL path encoding!
+        val liveJson = Json { ignoreUnknownKeys = true }
+        val liveInboxJson = """{
+            "device_id":"dev_1",
+            "frozen":false,
+            "pending_approvals":[],
+            "pending_consents":[{
+                "consent_id":"cons_live_1",
+                "client_id":"https://grok.x.ai/oauth/client.json",
+                "client_name":"Grok Bot",
+                "redirect_uri":"https://grok.x.ai/oauth/callback",
+                "scopes":["portfolio:read","quote:create","approval:request"],
+                "verification_code":"842-193",
+                "created_at":1770000100,
+                "expires_at":1770000700
+            }]
+        }"""
+        val parsedInbox = liveJson.decodeFromString(io.postkey.android.data.DeviceInboxResponse.serializer(), liveInboxJson)
+        assertEquals(1, parsedInbox.pendingConsents.size)
+        val liveConsent = parsedInbox.pendingConsents.first()
+        assertEquals("842-193", liveConsent.verificationCode)
+        assertEquals("", liveConsent.redirectHost)
+        assertNull(repo.validateOAuthConsentForApproval(liveConsent, nowEpochSec = 1770000200L))
+        // Homoglyph inside redirect_uri MUST still be rejected even when redirect_host is omitted!
+        assertNotNull(
+            repo.validateOAuthConsentForApproval(
+                liveConsent.copy(redirectUri = "https://gr\u043ek.x.ai/oauth/callback"),
+                nowEpochSec = 1770000200L
+            )
+        )
+
+        val liveFreezeJson = """{
+            "frozen":true,
+            "reason":"User panic",
+            "updated_at":1770000300,
+            "pending_submitted_txs":[
+                {"approval_id":"appr_1","chain":"base-sepolia","state":"SUBMISSION_UNKNOWN","tx_hash":null}
+            ]
+        }"""
+        val parsedFreeze = liveJson.decodeFromString(io.postkey.android.data.FreezeResponse.serializer(), liveFreezeJson)
+        assertEquals(1, parsedFreeze.pendingSubmittedTxs.size)
+        assertEquals("base-sepolia", parsedFreeze.pendingSubmittedTxs.first().chain)
+        assertNull(parsedFreeze.pendingSubmittedTxs.first().txHash)
+
+        val liveEventsJson = """{
+            "events":[{
+                "seq":4,
+                "prev_hash":"0000",
+                "event_hash":"abcd",
+                "event_type":"TOKEN_MINTED",
+                "actor":"device:dev_1",
+                "payload_json":"{}",
+                "created_at":1770000400
+            }]
+        }"""
+        val parsedEvents = liveJson.decodeFromString(io.postkey.android.data.DeviceEventsResponse.serializer(), liveEventsJson)
+        assertEquals("TOKEN_MINTED", parsedEvents.events.first().eventType)
+
+        // CIMD URL client_id encodes cleanly as a single URL path segment for /v1/device/agents/<id>/mute
+        val encodedCimd = WorkerApiClient(devMgr).encodeClientIdPathSegment("https://grok.x.ai/oauth/client.json")
+        assertEquals("https%3A%2F%2Fgrok.x.ai%2Foauth%2Fclient.json", encodedCimd)
+        assertFalse(encodedCimd.contains("/"))
     }
 
     @Test

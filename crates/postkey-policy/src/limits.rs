@@ -98,8 +98,10 @@ pub fn check_gas_ceiling(
                 high_gas_warning: true,
             };
         }
-        // Warn if fee exceeds 50% of ceiling
-        if fee_usd.as_u128() * 2 >= limits.max_fee_usd_limit.as_u128() {
+        // Warn if fee exceeds 50% of ceiling (overflow-safe; avoid false alert on $0 ceiling)
+        if limits.max_fee_usd_limit > UsdMicros::ZERO
+            && fee_usd.as_u128().saturating_mul(2) >= limits.max_fee_usd_limit.as_u128()
+        {
             high_gas_warning = true;
         }
     }

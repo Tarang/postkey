@@ -85,10 +85,22 @@ impl PackedUserOperation {
     pub fn unpack_gas_limits(&self) -> Result<UnpackedGasLimits, EvmError> {
         let agl = decode_fixed_hex32(&self.account_gas_limits_hex)?;
         let gf = decode_fixed_hex32(&self.gas_fees_hex)?;
-        let verification_gas_limit = u128::from_be_bytes(agl[..16].try_into().unwrap());
-        let call_gas_limit = u128::from_be_bytes(agl[16..].try_into().unwrap());
-        let max_priority_fee_per_gas = u128::from_be_bytes(gf[..16].try_into().unwrap());
-        let max_fee_per_gas = u128::from_be_bytes(gf[16..].try_into().unwrap());
+        let agl_hi: [u8; 16] = agl[..16]
+            .try_into()
+            .map_err(|_| EvmError::InvalidGasParams("invalid account_gas_limits high word".into()))?;
+        let agl_lo: [u8; 16] = agl[16..]
+            .try_into()
+            .map_err(|_| EvmError::InvalidGasParams("invalid account_gas_limits low word".into()))?;
+        let gf_hi: [u8; 16] = gf[..16]
+            .try_into()
+            .map_err(|_| EvmError::InvalidGasParams("invalid gas_fees high word".into()))?;
+        let gf_lo: [u8; 16] = gf[16..]
+            .try_into()
+            .map_err(|_| EvmError::InvalidGasParams("invalid gas_fees low word".into()))?;
+        let verification_gas_limit = u128::from_be_bytes(agl_hi);
+        let call_gas_limit = u128::from_be_bytes(agl_lo);
+        let max_priority_fee_per_gas = u128::from_be_bytes(gf_hi);
+        let max_fee_per_gas = u128::from_be_bytes(gf_lo);
         let pre_verification_gas: u128 = self
             .pre_verification_gas
             .as_u256()
@@ -823,7 +835,11 @@ fn decode_guarded_swap_batch(
     let token_out = resolve_guard_token(registry, op.chain_id, open.token_out)?;
 
     // Last call MUST be SwapGuard.close(router, allowanceTarget)
-    let last = calls.last().unwrap();
+    let Some(last) = calls.last() else {
+        return Err(EvmError::InvalidSwapGuardBatch(
+            "executeBatch cannot be empty".into(),
+        ));
+    };
     if last.target != swap_guard
         || !last.value.is_zero()
         || last.data.len() < 4

@@ -901,12 +901,17 @@ pub fn compute_pairing_bootstrap_mac_b64u(
     mac_key_b64u: String,
     payload_json: String,
 ) -> Result<String, FfiError> {
-    let mac_key_vec = URL_SAFE_NO_PAD
-        .decode(&mac_key_b64u)
-        .map_err(FfiError::invalid)?;
-    let mac_key: [u8; 32] = mac_key_vec
+    let mac_key_b64u = Zeroizing::new(mac_key_b64u);
+    let mac_key_vec = Zeroizing::new(
+        URL_SAFE_NO_PAD
+            .decode(mac_key_b64u.as_str())
+            .map_err(FfiError::invalid)?,
+    );
+    let mac_key_arr: [u8; 32] = mac_key_vec
+        .as_slice()
         .try_into()
         .map_err(|_| FfiError::invalid("mac_key must be 32 bytes"))?;
+    let mac_key = Zeroizing::new(mac_key_arr);
     let payload: PairingBootstrapPayload =
         serde_json::from_str(&payload_json).map_err(FfiError::invalid)?;
     let mac = compute_pairing_bootstrap_mac(&mac_key, &payload).map_err(FfiError::crypto)?;

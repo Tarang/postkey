@@ -8,14 +8,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -34,7 +30,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.postkey.android.bridge.ClearSigningDisplayModel
 import io.postkey.android.security.BiometricCryptoRunner
+import io.postkey.android.ui.components.AdaptivePageContainer
 import io.postkey.android.ui.components.ChunkedAddressDisplay
+import io.postkey.android.ui.components.PostkeyCard
+import io.postkey.android.ui.components.PostkeyTopBar
 import io.postkey.android.ui.state.PostkeyAppController
 import io.postkey.android.ui.state.PostkeyUiState
 import io.postkey.android.ui.theme.PostkeyColors
@@ -63,110 +62,132 @@ fun ApprovalSheet(
         mutableStateOf(!displayModel.untrustedContext.collapsedByDefault)
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(PostkeyColors.Background)
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Clear-Signing Review",
-                color = PostkeyColors.TextPrimary,
-                fontSize = 20.sp,
-                fontWeight = FontWeight.Bold
+    val secondaryVerified = uiState.selectedApproval?.let {
+        it.dto.approvalId == displayModel.approvalId &&
+            it.displayModel.sequence == displayModel.sequence &&
+            it.secondaryChecksCompleted
+    } == true
+
+    AdaptivePageContainer(
+        topBar = {
+            PostkeyTopBar(
+                title = "Review Transaction",
+                subtitle = "Verified directly on this phone",
+                onBack = onClose,
+                useCloseIcon = true
             )
-            OutlinedButton(onClick = onClose) {
-                Text("Back")
+        },
+        bottomBar = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!secondaryVerified && displayModel.canApprove) {
+                    Text(
+                        text = "Running independent price & network verification… Approve unlocks once verified.",
+                        color = PostkeyColors.WarningAmber,
+                        fontSize = 12.sp
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { scope.launch { controller.rejectSelected() } },
+                        enabled = !uiState.isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                    ) {
+                        Text("Reject", fontWeight = FontWeight.SemiBold)
+                    }
+
+                    // Biometric Approve is ONLY enabled after local decode AND secondary verification pass with ZERO hard blocks!
+                    if (displayModel.canApprove && !uiState.isLocallyFrozen && !uiState.isKeyPermanentlyInvalidated) {
+                        Button(
+                            onClick = {
+                                val runner = biometricRunner ?: return@Button
+                                scope.launch { controller.approveSelected(runner) }
+                            },
+                            enabled = secondaryVerified && biometricRunner != null && !uiState.isBusy,
+                            colors = ButtonDefaults.buttonColors(containerColor = PostkeyColors.AccentBlue),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(50.dp)
+                        ) {
+                            Text(
+                                text = if (secondaryVerified) "Approve" else "Verifying…",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
         }
-
-        // Plain Request Code (UX correlation only — strictly neutral, NO green security shield!)
+    ) {
+        // Plain Request Code (neutral correlation tag, ZERO green security shield!)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(PostkeyColors.NeutralBadgeBg, RoundedCornerShape(10.dp))
-                .border(1.dp, PostkeyColors.Border, RoundedCornerShape(10.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp),
+                .background(PostkeyColors.NeutralBadgeBg, RoundedCornerShape(12.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
-                Text(
-                    text = "Request Code (UX correlation only)",
-                    color = PostkeyColors.TextMuted,
-                    fontSize = 11.sp
-                )
-                Text(
-                    text = displayModel.requestCode,
-                    color = PostkeyColors.TextPrimary,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
-                )
-            }
             Text(
-                text = "Seq #${displayModel.sequence}",
-                color = PostkeyColors.TextMuted,
+                text = "Request Code (matches chat)",
+                color = PostkeyColors.TextSecondary,
+                fontSize = 12.sp
+            )
+            Text(
+                text = displayModel.requestCode,
+                color = PostkeyColors.TextPrimary,
                 fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp
             )
         }
 
-        // Hard-Block Card (when blocked, Biometric Approve button is NEVER rendered)
-        if (!displayModel.canApprove) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(PostkeyColors.DangerRedContainer, RoundedCornerShape(12.dp))
-                    .border(2.dp, PostkeyColors.DangerRed, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        // Hard Blocks Banner (Signing strictly disabled when non-empty)
+        if (displayModel.hardBlockedReasons.isNotEmpty()) {
+            PostkeyCard(
+                containerColor = PostkeyColors.DangerRedContainer,
+                borderColor = PostkeyColors.DangerRed
             ) {
                 Text(
-                    text = "HARD BLOCKED — SIGNING DISABLED",
+                    text = "APPROVAL BLOCKED",
                     color = PostkeyColors.DangerRed,
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = 14.sp
                 )
                 displayModel.hardBlockedReasons.forEach { reason ->
-                    Text("• $reason", color = PostkeyColors.TextPrimary, fontSize = 12.sp)
+                    Text("• $reason", color = PostkeyColors.TextPrimary, fontSize = 13.sp)
                 }
             }
         }
 
         // SECTION 1: Guaranteed On-Chain Constraints
         displayModel.guaranteed?.let { g ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(PostkeyColors.SurfaceElevated, RoundedCornerShape(12.dp))
-                    .border(1.dp, PostkeyColors.Border, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+            PostkeyCard(
+                containerColor = PostkeyColors.SurfaceElevated,
+                borderColor = PostkeyColors.AccentBlue.copy(alpha = 0.7f)
             ) {
                 Text(
-                    text = "1. GUARANTEED ON-CHAIN CONSTRAINTS",
+                    text = "1. GUARANTEED ON-CHAIN DETAILS",
                     color = PostkeyColors.AccentBlue,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
                 )
                 Text(
-                    text = "Decoded strictly locally from unsigned transaction bytes by PostkeyCore.",
+                    text = "Decoded locally from raw transaction data on this phone.",
                     color = PostkeyColors.TextMuted,
                     fontSize = 11.sp
                 )
                 ConstraintRow("Action", g.actionTitle)
-                ConstraintRow("Network", "${g.chainName} (Chain ${g.chainId})")
+                ConstraintRow("Network", "${g.chainName} (${g.chainId})")
                 ConstraintRow(
                     "Exact Spend",
-                    "${g.outgoingAmountFormatted} ${g.outgoingSymbol} (${g.outgoingRepresentation.name})"
+                    "${g.outgoingAmountFormatted} ${g.outgoingSymbol}"
                 )
                 g.minimumOutFormatted?.let { minOut ->
                     ConstraintRow("Min Guaranteed Output", "$minOut ${g.incomingSymbol.orEmpty()}")
@@ -179,10 +200,10 @@ fun ApprovalSheet(
                     when {
                         g.isExternalVaultSelfTransfer -> "${g.recipientLabel ?: "External Vault"} (SELF-TRANSFER)"
                         g.recipientLabel != null -> g.recipientLabel
-                        else -> "Unlabeled / New Recipient"
+                        else -> "New / Unlabeled Recipient"
                     }
                 )
-                ConstraintRow("Max Total Gas Fee", "${g.maxTotalFeeNativeFormatted} ETH")
+                ConstraintRow("Max Network Fee", "${g.maxTotalFeeNativeFormatted} ETH")
                 if (g.estimatedL1DataFeeWei != "0") {
                     ConstraintRow("Est. L1 Data Fee (wei)", g.estimatedL1DataFeeWei)
                 }
@@ -191,16 +212,9 @@ fun ApprovalSheet(
 
         // SECTION 2: Estimated Outcome & Independent Checks
         displayModel.estimated?.let { est ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(PostkeyColors.SurfaceElevated, RoundedCornerShape(12.dp))
-                    .border(1.dp, PostkeyColors.Border, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            PostkeyCard(containerColor = PostkeyColors.SurfaceElevated) {
                 Text(
-                    text = "2. ESTIMATED OUTCOME & INDEPENDENT CHECKS",
+                    text = "2. INDEPENDENT SAFETY CHECKS",
                     color = PostkeyColors.WarningAmber,
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp
@@ -217,14 +231,14 @@ fun ApprovalSheet(
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "ANTI-POISONING WARNING",
+                            text = "LOOKALIKE ADDRESS WARNING",
                             color = PostkeyColors.DangerRed,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp
                         )
                         Text(
                             text = est.poisoningReport.details
-                                ?: "Recipient mimics a trusted address with different middle characters.",
+                                ?: "This recipient looks similar to one of your saved addresses, with different middle characters.",
                             color = PostkeyColors.TextPrimary,
                             fontSize = 12.sp
                         )
@@ -240,22 +254,19 @@ fun ApprovalSheet(
                 est.simulationBalanceDiff?.let {
                     ConstraintRow("Simulation", it)
                 }
-                est.simulationBlockPinned?.let {
-                    ConstraintRow("Pinned Block (EIP-1898)", it.take(18) + "…")
-                }
                 est.independentPriceCheckSummary?.let {
-                    ConstraintRow("Independent Price Check", it)
+                    ConstraintRow("Price Check", it)
                 }
-                ConstraintRow("Counterparty", est.counterpartyStatus)
+                ConstraintRow("Recipient Status", est.counterpartyStatus)
 
                 if (est.warnings.isNotEmpty()) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        est.warnings.forEach { warn ->
+                        est.warnings.forEach { w ->
                             Text(
-                                text = warn.name,
+                                text = w.name.replace('_', ' '),
                                 color = PostkeyColors.WarningAmber,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -269,22 +280,17 @@ fun ApprovalSheet(
             }
         }
 
-        // SECTION 3: Untrusted Agent Context (strictly collapsed & visually muted at bottom!)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(PostkeyColors.Surface, RoundedCornerShape(10.dp))
-                .border(1.dp, PostkeyColors.Border.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
-                .clickable { untrustedExpanded = !untrustedExpanded }
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
+        // SECTION 3: Untrusted Agent Context (STRICTLY COLLAPSED & VISUALLY MUTED BY DEFAULT)
+        PostkeyCard(containerColor = PostkeyColors.Surface) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { untrustedExpanded = !untrustedExpanded },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "3. Untrusted Agent Context (not verified on-chain)",
+                    text = "3. Untrusted Agent Note (unverified)",
                     color = PostkeyColors.TextMuted,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium
@@ -302,7 +308,7 @@ fun ApprovalSheet(
                     fontSize = 12.sp
                 )
                 Text(
-                    text = displayModel.untrustedContext.sanitizedStatedReason.ifBlank { "(No reason provided)" },
+                    text = displayModel.untrustedContext.sanitizedStatedReason.ifBlank { "(No note provided)" },
                     color = PostkeyColors.TextMuted,
                     fontSize = 12.sp
                 )
@@ -311,9 +317,10 @@ fun ApprovalSheet(
                         scope.launch {
                             controller.toggleAgentMute(displayModel.untrustedContext.agentId, true)
                         }
-                    }
+                    },
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Mute This Agent Offline")
+                    Text("Pause This Agent Offline")
                 }
             }
         }
@@ -322,58 +329,15 @@ fun ApprovalSheet(
         OutlinedButton(
             onClick = { scope.launch { controller.requoteSelectedApproval() } },
             enabled = !uiState.isBusy && uiState.pairedWorker != null,
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text("Refresh Quote (Verify Bounds Locally)")
-        }
-
-        val secondaryVerified = uiState.selectedApproval?.let {
-            it.dto.approvalId == displayModel.approvalId &&
-                it.displayModel.sequence == displayModel.sequence &&
-                it.secondaryChecksCompleted
-        } == true
-
-        if (!secondaryVerified && displayModel.canApprove) {
-            Text(
-                text = "Running independent secondary RPC & price sanity verification… Approve unlocks once verified.",
-                color = PostkeyColors.WarningAmber,
-                fontSize = 12.sp
-            )
-        }
-
-        // Bottom Actions
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            OutlinedButton(
-                onClick = { scope.launch { controller.rejectSelected() } },
-                enabled = !uiState.isBusy,
-                modifier = Modifier.weight(1f)
-            ) {
-                Text("Reject")
-            }
-
-            // Biometric Approve is ONLY enabled after local decode AND independent secondary checks complete with ZERO hard blocks!
-            if (displayModel.canApprove && !uiState.isLocallyFrozen && !uiState.isKeyPermanentlyInvalidated) {
-                Button(
-                    onClick = {
-                        val runner = biometricRunner ?: return@Button
-                        scope.launch { controller.approveSelected(runner) }
-                    },
-                    enabled = secondaryVerified && biometricRunner != null && !uiState.isBusy,
-                    colors = ButtonDefaults.buttonColors(containerColor = PostkeyColors.AccentBlue),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(if (secondaryVerified) "Approve (Biometrics)" else "Verifying…")
-                }
-            }
+            Text("Refresh Quote")
         }
 
         uiState.errorMessage?.let {
             Text(it, color = PostkeyColors.DangerRed, fontSize = 12.sp)
         }
-        Spacer(Modifier.height(16.dp))
     }
 }
 

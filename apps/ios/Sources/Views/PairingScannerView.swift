@@ -1,213 +1,316 @@
 import AVFoundation
 import SwiftUI
 
-/// Mutually Authenticated QR Pairing Scanner View (DESIGN.md §3.3).
-/// Verifies Worker origin, challenge-response composite signature, commitment code match,
-/// and signs wallet-key Proof-of-Possession before activating the device.
+/// Mutually Authenticated QR Pairing Scanner (pushed inside parent `NavigationStack` — NO nested `NavigationStack`!).
+/// Verifies server origin, challenge-response composite signature, commitment code match,
+/// and signs wallet Proof-of-Possession before activating the device.
 public struct PairingScannerView: View {
     @Bindable public var viewModel: PairingViewModel
     @State private var showManualEntry: Bool = false
 
     public var body: some View {
-        NavigationStack {
-            VStack(spacing: 16) {
-                switch viewModel.step {
-                case .scanQR:
-                    scanSection
-                case .awaitingCommitmentConfirmation(let qr, _, let localCode):
-                    commitmentConfirmationView(qr: qr, code: localCode)
-                case .paired(let worker):
-                    pairedSummaryView(worker: worker)
-                }
-
-                if let err = viewModel.errorMessage {
-                    Text(err)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .padding()
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Color.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
-                        .padding(.horizontal)
-                }
+        AdaptivePageContainer(spacing: 18) {
+            switch viewModel.step {
+            case .scanQR:
+                scanSection
+            case .awaitingCommitmentConfirmation(let qr, _, let localCode):
+                commitmentConfirmationView(qr: qr, code: localCode)
+            case .paired(let worker):
+                pairedSummaryView(worker: worker)
             }
-            .navigationTitle("Pair with Worker")
+
+            if let err = viewModel.errorMessage {
+                PostkeyBanner(.error, title: "Pairing failed", message: err)
+            }
         }
+        .navigationTitle("Connect Server")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     private var scanSection: some View {
-        VStack(spacing: 14) {
-            Text("Scan the short-lived pairing QR printed by `postkey-admin init` on your trusted machine.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal)
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Scan Server Pairing QR")
+                    .font(.title2.bold())
+                    .foregroundStyle(PostkeyTheme.textPrimary)
+                Text("Point your camera at the short-lived pairing QR code printed by your Postkey server terminal.")
+                    .font(.subheadline)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+            }
 
-            CameraQRScannerView { scanned in
+            CameraQRScannerView(
+                isScanningEnabled: !viewModel.isBusy && viewModel.step == .scanQR
+            ) { scanned in
                 Task { await viewModel.handleScannedQRString(scanned) }
             }
             .frame(height: 280)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(PostkeyTheme.cyan.opacity(0.75), lineWidth: 2)
             )
-            .padding(.horizontal)
 
-            DisclosureGroup("Manual QR Payload Paste (Dev / Simulator)", isExpanded: $showManualEntry) {
-                VStack(spacing: 8) {
-                    TextEditor(text: $viewModel.manualQrInput)
-                        .font(.system(.caption, design: .monospaced))
-                        .frame(height: 100)
-                        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
-                    Button("Verify Worker & Start Handshake") {
-                        Task { await viewModel.handleScannedQRString(viewModel.manualQrInput) }
+            PostkeyCard {
+                DisclosureGroup("Paste Pairing Code Manually", isExpanded: $showManualEntry) {
+                    VStack(spacing: 10) {
+                        TextEditor(text: $viewModel.manualQrInput)
+                            .font(.system(.caption, design: .monospaced))
+                            .scrollContentBackground(.hidden)
+                            .foregroundStyle(PostkeyTheme.textPrimary)
+                            .frame(height: 110)
+                            .padding(8)
+                            .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
+                            .padding(.top, 6)
+
+                        PostkeyPrimaryButton("Verify & Continue", icon: "checkmark.shield", isLoading: viewModel.isBusy) {
+                            Task { await viewModel.handleScannedQRString(viewModel.manualQrInput) }
+                        }
+                        .disabled(viewModel.isBusy)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(viewModel.isBusy)
                 }
+                .foregroundStyle(PostkeyTheme.textSecondary)
             }
-            .padding(.horizontal)
-
-            Spacer()
         }
     }
 
     private func commitmentConfirmationView(qr: PairingQRPayload, code: String) -> some View {
-        VStack(spacing: 18) {
-            Label("Verify Pairing Commitment Code", systemImage: "checkmark.circle")
-                .font(.title3.bold())
+        VStack(alignment: .leading, spacing: 18) {
+            PostkeyCard(borderColor: PostkeyTheme.cyan.opacity(0.6)) {
+                Label("Confirm Pairing Code", systemImage: "checkmark.circle.fill")
+                    .font(.headline)
+                    .foregroundStyle(PostkeyTheme.cyan)
 
-            Text("Confirm this exact commitment code matches your `postkey-admin` CLI terminal before signing your wallet proof-of-possession:")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+                Text("Check that this 6-digit code matches your server terminal before unlocking Face ID to finish connecting:")
+                    .font(.subheadline)
+                    .foregroundStyle(PostkeyTheme.textSecondary)
 
-            Text(code)
-                .font(.system(size: 32, weight: .bold, design: .monospaced))
-                .padding(.horizontal, 24)
-                .padding(.vertical, 14)
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
+                Text(code)
+                    .font(.system(size: 36, weight: .bold, design: .monospaced))
+                    .foregroundStyle(PostkeyTheme.textPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Worker Origin: \(qr.workerUrl)")
-                Text("Worker ID: \(qr.workerId)")
-                Text("Pinned Key Fingerprint: \(qr.workerPubFingerprint)")
-            }
-            .font(.system(.caption, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
-
-            Button {
-                Task { await viewModel.confirmCommitmentAndActivate() }
-            } label: {
-                HStack {
-                    if viewModel.isBusy { ProgressView().tint(.white) }
-                    Text("Codes Match — Sign Wallet Proof & Activate")
-                        .fontWeight(.semibold)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Server: \(qr.workerUrl)")
+                    Text("Server ID: \(qr.workerId)")
                 }
-                .frame(maxWidth: .infinity)
-                .padding()
+                .font(.caption)
+                .foregroundStyle(PostkeyTheme.textSecondary)
             }
-            .buttonStyle(.borderedProminent)
+
+            PostkeyPrimaryButton(
+                "Codes Match — Finish Pairing",
+                icon: "faceid",
+                tint: PostkeyTheme.emerald,
+                isLoading: viewModel.isBusy
+            ) {
+                Task { await viewModel.confirmCommitmentAndActivate() }
+            }
             .disabled(viewModel.isBusy)
 
-            Button("Cancel", role: .destructive) {
+            PostkeySecondaryButton("Cancel", foreground: PostkeyTheme.coral) {
                 viewModel.cancelConfirmation()
             }
         }
-        .padding()
     }
 
     private func pairedSummaryView(worker: PairedWorkerConfig) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Paired with Self-Hosted Worker", systemImage: "link.badge.plus")
-                .font(.headline)
-                .foregroundStyle(.green)
-            Text("Origin: \(worker.workerURL.absoluteString)")
-            Text("Worker ID: \(worker.workerId)")
-            Text("Device ID: \(worker.deviceId)")
-            Text("Pinned Key Fingerprint: \(worker.workerPubFingerprint)")
+        VStack(alignment: .leading, spacing: 16) {
+            PostkeyCard(borderColor: PostkeyTheme.emerald.opacity(0.6)) {
+                HStack(spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.title2)
+                        .foregroundStyle(PostkeyTheme.emerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Server Connected")
+                            .font(.headline)
+                            .foregroundStyle(PostkeyTheme.textPrimary)
+                        Text(worker.workerURL.host ?? worker.workerURL.absoluteString)
+                            .font(.caption)
+                            .foregroundStyle(PostkeyTheme.textSecondary)
+                    }
+                }
+
+                Divider().overlay(PostkeyTheme.border)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("MCP Link: \(worker.workerURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")))/mcp")
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(PostkeyTheme.cyan)
+                    Text("Server ID: \(worker.workerId)")
+                        .font(.caption)
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                }
+            }
+
+            PostkeySecondaryButton("Pair a Different Server", icon: "qrcode") {
+                viewModel.cancelConfirmation()
+            }
         }
-        .font(.system(.caption, design: .monospaced))
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 14))
-        .padding()
     }
 }
 
-// MARK: - AVFoundation Live QR Scanner Wrapper
+// MARK: - AVFoundation Live QR Scanner Wrapper (Permission-Aware, Foldable-Resizing, Auto-Cleanup)
+
+final class CameraPreviewContainerView: UIView {
+    var previewLayer: AVCaptureVideoPreviewLayer? {
+        didSet {
+            oldValue?.removeFromSuperlayer()
+            if let previewLayer {
+                previewLayer.frame = bounds
+                layer.insertSublayer(previewLayer, at: 0)
+            }
+        }
+    }
+
+    let statusLabel: UILabel = {
+        let label = UILabel()
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.font = .preferredFont(forTextStyle: .footnote)
+        label.textColor = .secondaryLabel
+        label.translatesAutoresizingMaskIntoConstraints = false
+        return label
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = UIColor(red: 0.082, green: 0.094, blue: 0.129, alpha: 1.0)
+        addSubview(statusLabel)
+        NSLayoutConstraint.activate([
+            statusLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
+            statusLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            statusLabel.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 18),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -18)
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        previewLayer?.frame = bounds
+    }
+}
 
 struct CameraQRScannerView: UIViewRepresentable {
+    let isScanningEnabled: Bool
     let onCodeScanned: (String) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onCodeScanned: onCodeScanned)
     }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView(frame: CGRect(x: 0, y: 0, width: 320, height: 280))
-        view.backgroundColor = .secondarySystemBackground
+    func makeUIView(context: Context) -> CameraPreviewContainerView {
+        let view = CameraPreviewContainerView()
+        context.coordinator.isScanningEnabled = isScanningEnabled
 
-        #if !targetEnvironment(simulator)
-        let session = AVCaptureSession()
-        guard let device = AVCaptureDevice.default(for: .video),
-              let input = try? AVCaptureDeviceInput(device: device),
-              session.canAddInput(input) else {
-            return view
-        }
-        session.addInput(input)
-
-        let output = AVCaptureMetadataOutput()
-        guard session.canAddOutput(output) else { return view }
-        session.addOutput(output)
-        output.setMetadataObjectsDelegate(context.coordinator, queue: .main)
-        output.metadataObjectTypes = [.qr]
-
-        let preview = AVCaptureVideoPreviewLayer(session: session)
-        preview.videoGravity = .resizeAspectFill
-        preview.frame = view.bounds
-        view.layer.addSublayer(preview)
-        context.coordinator.captureSession = session
-        context.coordinator.previewLayer = preview
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            session.startRunning()
-        }
+        #if targetEnvironment(simulator)
+        view.statusLabel.text = "Camera QR Scanner\n(Use Paste Pairing Code on Simulator)"
         #else
-        let label = UILabel()
-        label.text = "Camera QR Scanner (Use Manual Paste on Simulator)"
-        label.textAlignment = .center
-        label.numberOfLines = 0
-        label.font = .preferredFont(forTextStyle: .footnote)
-        label.textColor = .secondaryLabel
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            label.leadingAnchor.constraint(greaterThanOrEqualTo: view.leadingAnchor, constant: 16),
-            label.trailingAnchor.constraint(lessThanOrEqualTo: view.trailingAnchor, constant: -16)
-        ])
+        view.statusLabel.text = "Starting camera…"
+        context.coordinator.startCameraIfAuthorized(in: view)
         #endif
 
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
-        context.coordinator.previewLayer?.frame = uiView.bounds
+    func updateUIView(_ uiView: CameraPreviewContainerView, context: Context) {
+        context.coordinator.isScanningEnabled = isScanningEnabled
+        uiView.previewLayer?.frame = uiView.bounds
     }
 
-    final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate {
+    static func dismantleUIView(_ uiView: CameraPreviewContainerView, coordinator: Coordinator) {
+        coordinator.stopCamera()
+    }
+
+    final class Coordinator: NSObject, AVCaptureMetadataOutputObjectsDelegate, @unchecked Sendable {
+        private struct SessionBox: @unchecked Sendable {
+            let session: AVCaptureSession
+        }
+
         let onCodeScanned: (String) -> Void
-        var captureSession: AVCaptureSession?
-        var previewLayer: AVCaptureVideoPreviewLayer?
-        private var hasDelivered = false
+        var isScanningEnabled: Bool = true
+        private let sessionQueue = DispatchQueue(label: "org.postkey.wallet.camera.session", qos: .userInitiated)
+        private var captureSession: AVCaptureSession?
+        private var lastScanTime: Date = .distantPast
+        private var isConfigured: Bool = false
+        private var isDismantled: Bool = false
 
         init(onCodeScanned: @escaping (String) -> Void) {
             self.onCodeScanned = onCodeScanned
+        }
+
+        @MainActor
+        func startCameraIfAuthorized(in view: CameraPreviewContainerView) {
+            switch AVCaptureDevice.authorizationStatus(for: .video) {
+            case .authorized:
+                configureAndStartSession(in: view)
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .video) { [weak self, weak view] granted in
+                    Task { @MainActor in
+                        guard let self, let view, !self.isDismantled else { return }
+                        if granted {
+                            self.configureAndStartSession(in: view)
+                        } else {
+                            view.statusLabel.text = "Camera permission is off.\nEnable Camera in iPhone Settings or paste the pairing code below."
+                        }
+                    }
+                }
+            case .denied, .restricted:
+                view.statusLabel.text = "Camera permission is off.\nEnable Camera in iPhone Settings or paste the pairing code below."
+            @unknown default:
+                view.statusLabel.text = "Camera unavailable — paste the pairing code below."
+            }
+        }
+
+        @MainActor
+        private func configureAndStartSession(in view: CameraPreviewContainerView) {
+            guard !isConfigured, !isDismantled else { return }
+            let session = AVCaptureSession()
+            guard let device = AVCaptureDevice.default(for: .video),
+                  let input = try? AVCaptureDeviceInput(device: device),
+                  session.canAddInput(input) else {
+                view.statusLabel.text = "Camera unavailable on this device — paste the pairing code below."
+                return
+            }
+            session.addInput(input)
+
+            let output = AVCaptureMetadataOutput()
+            guard session.canAddOutput(output) else { return }
+            session.addOutput(output)
+            output.setMetadataObjectsDelegate(self, queue: .main)
+            output.metadataObjectTypes = [.qr]
+
+            let preview = AVCaptureVideoPreviewLayer(session: session)
+            preview.videoGravity = .resizeAspectFill
+            view.previewLayer = preview
+            view.statusLabel.text = ""
+            captureSession = session
+            isConfigured = true
+
+            let box = SessionBox(session: session)
+            sessionQueue.async {
+                box.session.startRunning()
+            }
+        }
+
+        @MainActor
+        func stopCamera() {
+            isDismantled = true
+            guard let session = captureSession else { return }
+            captureSession = nil
+            isConfigured = false
+            let box = SessionBox(session: session)
+            sessionQueue.async {
+                if box.session.isRunning {
+                    box.session.stopRunning()
+                }
+            }
         }
 
         func metadataOutput(
@@ -215,14 +318,15 @@ struct CameraQRScannerView: UIViewRepresentable {
             didOutput metadataObjects: [AVMetadataObject],
             from connection: AVCaptureConnection
         ) {
-            guard !hasDelivered,
+            guard isScanningEnabled,
+                  Date().timeIntervalSince(lastScanTime) > 1.5,
                   let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
                   obj.type == .qr,
-                  let value = obj.stringValue else {
+                  let value = obj.stringValue,
+                  !value.isEmpty else {
                 return
             }
-            hasDelivered = true
-            captureSession?.stopRunning()
+            lastScanTime = Date()
             onCodeScanned(value)
         }
     }

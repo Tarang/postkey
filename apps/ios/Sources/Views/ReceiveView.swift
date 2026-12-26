@@ -2,12 +2,12 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import UIKit
 
-/// Phone-Only Receive / Deposit Address Screen (DESIGN.md §2).
+/// Phone-Only Receive / Deposit Address Screen (pushed inside parent `NavigationStack` — NO nested `NavigationStack`!).
 ///
-/// SECURITY INVARIANTS:
-/// - Deposit QR is rendered STRICTLY locally on the phone from the locally derived pocket address.
-/// - NEVER delegated to the Worker-served MCP widget (prevents compromised-Worker address-swap theft).
-/// - Standard Pocket deposit QR is LOCKED until the mandatory offline Recovery Kit restore test passes!
+/// SECURITY INVARIANTS PRESERVED 100%:
+/// - Deposit QR is rendered STRICTLY locally on the phone from the locally derived wallet address.
+/// - NEVER delegated to the Worker-served MCP widget (prevents compromised-server address-swap theft).
+/// - Standard Wallet deposit QR stays strictly LOCKED until the mandatory offline backup test passes!
 public struct ReceiveView: View {
     public let container: AppContainer
     @State private var copiedAddress: Bool = false
@@ -15,102 +15,94 @@ public struct ReceiveView: View {
     private let ciContext = CIContext()
 
     public var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 20) {
-                    if let pocket = container.policyStore.pocketConfig {
-                        if !pocket.isBackupVerified {
-                            lockedUntilBackupVerifiedCard
-                        } else {
-                            verifiedDepositCard(pocket: pocket)
-                        }
-                    } else {
-                        ContentUnavailableView(
-                            "No Pocket Configured",
-                            systemImage: "wallet.pass",
-                            description: Text("Create or restore a pocket wallet first.")
-                        )
-                    }
+        AdaptivePageContainer(spacing: 18) {
+            if let pocket = container.policyStore.pocketConfig {
+                if !pocket.isBackupVerified {
+                    lockedUntilBackupVerifiedCard
+                } else {
+                    verifiedDepositCard(pocket: pocket)
                 }
-                .padding()
+            } else {
+                PostkeyCard {
+                    Text("No wallet configured yet.")
+                        .font(.subheadline)
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                }
             }
-            .navigationTitle("Receive / Deposit")
         }
+        .navigationTitle("Receive")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     private var lockedUntilBackupVerifiedCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Label("Funding Locked Until Backup Verified", systemImage: "lock.shield")
-                .font(.headline)
-                .foregroundStyle(.orange)
-            Text("Per Postkey's non-custodial safety guarantee, you MUST complete the offline Argon2id Recovery Kit restore test before receiving funds into your Standard Pocket.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .padding()
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+        PostkeyBanner(
+            .warning,
+            title: "Receive Locked Until Backup Verified",
+            message: "Complete your quick backup password check before sending funds to this wallet."
+        )
     }
 
     private func verifiedDepositCard(pocket: PocketConfiguration) -> some View {
-        VStack(spacing: 16) {
-            VStack(spacing: 4) {
-                Text(pocket.pocketMode.displayName)
-                    .font(.headline)
-                Text("Phone-Verified Deposit Address (Base / Arbitrum / EVM)")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+        VStack(spacing: 18) {
+            PostkeyCard {
+                VStack(spacing: 14) {
+                    VStack(spacing: 4) {
+                        Text(pocket.pocketMode == .standardEOA ? "Standard Wallet" : "Smart Wallet")
+                            .font(.headline)
+                            .foregroundStyle(PostkeyTheme.textPrimary)
+                        Text("Base · Arbitrum · Ethereum")
+                            .font(.caption)
+                            .foregroundStyle(PostkeyTheme.textSecondary)
+                    }
 
-            if let qrImage = generateQRCode(from: pocket.pocketAddress) {
-                Image(uiImage: qrImage)
-                    .interpolation(.none)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 220, height: 220)
-                    .padding(14)
-                    .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
-                    .shadow(color: .black.opacity(0.08), radius: 6)
-            }
+                    if let qrImage = generateQRCode(from: pocket.pocketAddress) {
+                        Image(uiImage: qrImage)
+                            .interpolation(.none)
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 210, height: 210)
+                            .padding(14)
+                            .background(Color.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    }
 
-            MiddleHighlightAddressView(address: pocket.pocketAddress, emphasizeMiddle: false)
-                .padding()
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+                    MiddleHighlightAddressView(address: pocket.pocketAddress, emphasizeMiddle: false)
+                        .padding(12)
+                        .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
-            Button {
-                UIPasteboard.general.string = pocket.pocketAddress
-                copiedAddress = true
-            } label: {
-                Label(copiedAddress ? "Copied Pocket Address" : "Copy Checksummed Address", systemImage: copiedAddress ? "checkmark" : "doc.on.doc")
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
+                    PostkeyPrimaryButton(
+                        copiedAddress ? "Address Copied" : "Copy Wallet Address",
+                        icon: copiedAddress ? "checkmark" : "doc.on.doc",
+                        tint: copiedAddress ? PostkeyTheme.emerald : PostkeyTheme.accent
+                    ) {
+                        UIPasteboard.general.string = pocket.pocketAddress
+                        copiedAddress = true
+                        Task {
+                            try? await Task.sleep(for: .seconds(2))
+                            copiedAddress = false
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
 
             if let ledger = pocket.ledgerBackupOwnerAddress {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Backup Recovery Owner (Ledger Stax)")
-                        .font(.caption.bold())
-                        .foregroundStyle(.secondary)
+                PostkeyCard {
+                    Text("Ledger Recovery Backup")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(PostkeyTheme.textSecondary)
                     Text(ledger)
                         .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(PostkeyTheme.textPrimary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding()
-                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Label("Why Deposit QRs Live ONLY On Your Phone", systemImage: "info.circle")
-                    .font(.caption.bold())
-                Text("Postkey intentionally never shows deposit QR codes inside AI chat widgets. If your Cloudflare Worker were ever compromised, it could swap a widget QR to an attacker's address. Always fund ONLY the address verified directly on this screen, and fund ONLY your bounded Agent Pocket amount.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.blue.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            PostkeyBanner(
+                .info,
+                title: "Verified directly on your iPhone",
+                message: "Postkey never shows deposit QRs inside AI chat apps. Always fund only the address shown on this screen, and only with the spending balance you want AI agents to use."
+            )
         }
     }
 

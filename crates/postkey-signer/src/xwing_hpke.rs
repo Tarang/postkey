@@ -254,10 +254,12 @@ fn hpke_labeled_expand(
     info: &[u8],
     out_len: usize,
 ) -> Result<Zeroizing<Vec<u8>>, SignerError> {
+    let out_len_u16 = u16::try_from(out_len)
+        .map_err(|_| SignerError::Kdf("HPKE LabeledExpand out_len exceeds u16".into()))?;
     let mut labeled_info = Vec::with_capacity(
         2 + HPKE_VERSION_LABEL.len() + HPKE_SUITE_ID.len() + label.len() + info.len(),
     );
-    labeled_info.extend_from_slice(&(out_len as u16).to_be_bytes());
+    labeled_info.extend_from_slice(&out_len_u16.to_be_bytes());
     labeled_info.extend_from_slice(HPKE_VERSION_LABEL);
     labeled_info.extend_from_slice(&HPKE_SUITE_ID);
     labeled_info.extend_from_slice(label);
@@ -426,6 +428,11 @@ pub fn open_approval_envelope(
     }
     if envelope.device_id != expected_device_id {
         return Err(SignerError::EnvelopeInvalid("device_id mismatch".into()));
+    }
+    if now_unix == 0 {
+        return Err(SignerError::EnvelopeInvalid(
+            "now_unix must be > 0 to enforce envelope expiration".into(),
+        ));
     }
     if now_unix > envelope.expires_at {
         return Err(SignerError::EnvelopeInvalid(format!(

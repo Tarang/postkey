@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Local Address Book including explicit External Vault / Ledger Stax entry
-/// for self-transfer badging and local-only anti-address-poisoning protection.
+/// Local Trusted Contacts & External Vault (Ledger) list (pushed inside parent `NavigationStack` — NO nested `NavigationStack`!).
+/// Used for self-transfer badging and strictly local anti-address-poisoning protection.
 public struct AddressBookView: View {
     public let container: AppContainer
 
@@ -11,82 +11,108 @@ public struct AddressBookView: View {
     @State private var errorMessage: String?
 
     public var body: some View {
-        NavigationStack {
-            List {
-                Section("Add Trusted Recipient / External Vault") {
-                    TextField("Label (e.g., Ledger Stax Vault, Exchange)", text: $labelInput)
-                    TextField("0x… EVM Address", text: $addressInput)
+        AdaptivePageContainer(spacing: 18) {
+            PostkeyCard {
+                Text("Add Trusted Address")
+                    .font(.headline)
+                    .foregroundStyle(PostkeyTheme.textPrimary)
+
+                PostkeyInputBox("Name") {
+                    TextField("e.g., My Ledger, Coinbase, Alice", text: $labelInput)
+                        .foregroundStyle(PostkeyTheme.textPrimary)
+                }
+
+                PostkeyInputBox("Ethereum Address") {
+                    TextField("0x…", text: $addressInput)
                         .font(.system(.callout, design: .monospaced))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    Toggle("Mark as Own External Vault (Ledger Stax)", isOn: $isExternalVault)
-
-                    if let err = errorMessage {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-
-                    Button("Save to Local Address Book") {
-                        addEntry()
-                    }
-                    .buttonStyle(.borderedProminent)
+                        .foregroundStyle(PostkeyTheme.textPrimary)
                 }
 
-                Section("Trusted Addresses (\(container.policyStore.state.addressBook.count))") {
-                    if container.policyStore.state.addressBook.isEmpty {
-                        Text("No saved addresses yet. Add your external hardware vault so self-transfers are badged and poisoning lookalikes are caught locally.")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(container.policyStore.state.addressBook) { entry in
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text(entry.label)
-                                        .font(.headline)
-                                    Spacer()
-                                    if entry.isExternalVault {
-                                        Text("EXTERNAL VAULT")
-                                            .font(.caption2.bold())
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 2)
-                                            .background(Color.indigo.opacity(0.18), in: Capsule())
-                                            .foregroundStyle(.indigo)
-                                    }
+                Toggle(isOn: $isExternalVault) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("This is my own main vault (e.g., Ledger)")
+                            .font(.subheadline)
+                            .foregroundStyle(PostkeyTheme.textPrimary)
+                        Text("Badges transfers here as self-transfers.")
+                            .font(.caption2)
+                            .foregroundStyle(PostkeyTheme.textSecondary)
+                    }
+                }
+                .tint(PostkeyTheme.accent)
+
+                if let err = errorMessage {
+                    PostkeyBanner(.error, title: err)
+                }
+
+                PostkeyPrimaryButton("Save Contact", icon: "plus.circle.fill") {
+                    addEntry()
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Saved Contacts (\(container.policyStore.state.addressBook.count))")
+                    .font(.headline)
+                    .foregroundStyle(PostkeyTheme.textPrimary)
+
+                if container.policyStore.state.addressBook.isEmpty {
+                    PostkeyCard {
+                        Text("No saved contacts yet. Adding your main hardware wallet helps Postkey warn you if a spoofed lookalike address ever appears.")
+                            .font(.subheadline)
+                            .foregroundStyle(PostkeyTheme.textSecondary)
+                    }
+                } else {
+                    ForEach(container.policyStore.state.addressBook) { entry in
+                        PostkeyCard {
+                            HStack {
+                                Text(entry.label)
+                                    .font(.headline)
+                                    .foregroundStyle(PostkeyTheme.textPrimary)
+                                Spacer()
+                                if entry.isExternalVault {
+                                    PostkeyStatusBadge("My Vault", color: PostkeyTheme.cyan)
                                 }
-                                Text(entry.address)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .swipeActions {
-                                Button("Delete", role: .destructive) {
+                                Button {
                                     container.policyStore.removeAddressBookEntry(id: entry.id)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .font(.caption)
+                                        .foregroundStyle(PostkeyTheme.coral)
                                 }
+                                .buttonStyle(.plain)
                             }
+                            Text(entry.address)
+                                .font(.system(.caption2, design: .monospaced))
+                                .foregroundStyle(PostkeyTheme.textSecondary)
+                                .textSelection(.enabled)
                         }
                     }
                 }
-
-                Section("Anti-Poisoning Guarantee") {
-                    Text("Anti-address-poisoning compares new recipients ONLY against this local Address Book, your External Vault, and your own signed outbound transfer history — NEVER against incoming dust transactions.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
             }
-            .navigationTitle("Address Book")
+
+            PostkeyBanner(
+                .info,
+                title: "Spoof Protection",
+                message: "Postkey compares new recipients strictly against this local list and your own past sends — never incoming spam transfers."
+            )
         }
+        .navigationTitle("Contacts")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
     }
 
     private func addEntry() {
         errorMessage = nil
         let cleanLabel = labelInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanLabel.isEmpty else {
-            errorMessage = "Enter a label."
+            errorMessage = "Enter a contact name."
             return
         }
         guard AddressFormatting.isValidEvmAddress(addressInput),
               AddressFormatting.hasValidChecksum(addressInput) else {
-            errorMessage = "Enter a valid EVM address with valid EIP-55 checksum."
+            errorMessage = "Enter a valid 0x Ethereum address."
             return
         }
         do {

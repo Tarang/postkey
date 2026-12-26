@@ -7,6 +7,7 @@ public final class HistoryRecoveryViewModel {
     public var exportPassphrase: String = ""
     public var exportedRecoveryKitJson: String?
     public var offlineRestoreKitInput: String = ""
+    public var offlineRestoreFileName: String?
     public var offlineRestorePassphrase: String = ""
     public var exportedReceiptsJson: String?
     public var workerEvents: [WorkerAuditEvent] = []
@@ -52,8 +53,8 @@ public final class HistoryRecoveryViewModel {
             if let head = res.head {
                 let verified = try container.authLog.verifyAndRecordWorkerHead(head, worker: worker)
                 statusMessage = verified
-                    ? "Worker signed event head #\(head.seq) verified (Ed25519 + ML-DSA-65)."
-                    : "WARNING: Worker signed head verification failed or rolled back!"
+                    ? "Activity log synced and verified (#\(head.seq))."
+                    : "Warning: Server activity log verification failed or rolled back!"
             }
         } catch {
             errorMessage = error.localizedDescription
@@ -63,25 +64,31 @@ public final class HistoryRecoveryViewModel {
     public func exportReceipts() {
         do {
             exportedReceiptsJson = try container.authLog.exportReceiptsJSON()
-            statusMessage = "Generated verifiable hash-chained authorization log receipt bundle."
+            statusMessage = "Activity log receipts ready to copy."
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    public func exportStandardRecoveryKit() {
+    public func exportStandardRecoveryKit() async {
         errorMessage = nil
         statusMessage = nil
-        guard exportPassphrase.count >= 12 else {
-            errorMessage = "Enter a strong passphrase (>= 12 characters) for Argon2id Recovery Kit export."
+        let passphrase = exportPassphrase
+        guard passphrase.count >= 12 else {
+            errorMessage = "Choose a backup password of at least 12 characters."
             return
         }
+        isBusy = true
+        defer { isBusy = false }
         do {
-            let kit = try container.recoveryService.exportRecoveryKitWithBiometrics(passphrase: exportPassphrase)
+            let service = container.recoveryService
+            let kit = try await Task.detached(priority: .userInitiated) {
+                try service.exportRecoveryKitWithBiometrics(passphrase: passphrase)
+            }.value
             exportedRecoveryKitJson = kit
             exportPassphrase = ""
-            container.authLog.append(eventType: "RECOVERY_KIT_EXPORTED", summary: "Exported Argon2id Recovery Kit (device keys excluded)")
-            statusMessage = "Argon2id Recovery Kit exported. Device transport/auth keys were strictly excluded."
+            container.authLog.append(eventType: "RECOVERY_KIT_EXPORTED", summary: "Exported encrypted wallet backup (device keys excluded)")
+            statusMessage = "Backup ready — tap Save Backup File to store it safely."
         } catch {
             if let secErr = error as? SecurityError {
                 container.biometricRecovery.handleSecurityError(secErr)
@@ -90,25 +97,47 @@ public final class HistoryRecoveryViewModel {
         }
     }
 
-    public func performOfflineRestore() {
+    public func clearExportedRecoveryKit() {
+        exportedRecoveryKitJson = nil
+    }
+
+    public func loadOfflineRestoreFile(url: URL) {
+        errorMessage = nil
+        do {
+            offlineRestoreKitInput = try SafeBackupFileReader.readUtf8File(url: url)
+            offlineRestoreFileName = url.lastPathComponent
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func performOfflineRestore() async {
         errorMessage = nil
         statusMessage = nil
+        let kit = offlineRestoreKitInput
+        let passphrase = offlineRestorePassphrase
+        isBusy = true
+        defer { isBusy = false }
         do {
-            let restored = try container.recoveryService.restoreOfflineFromRecoveryKit(
-                kitJson: offlineRestoreKitInput,
-                passphrase: offlineRestorePassphrase
-            )
+            let service = container.recoveryService
+            let restored = try await Task.detached(priority: .userInitiated) {
+                try service.restoreOfflineFromRecoveryKit(
+                    kitJson: kit,
+                    passphrase: passphrase
+                )
+            }.value
             container.policyStore.savePocketConfiguration(restored)
             container.biometricRecovery.markRecoveredWithFreshHardwareKey()
             offlineRestorePassphrase = ""
             offlineRestoreKitInput = ""
+            offlineRestoreFileName = nil
             container.authLog.append(
                 eventType: "OFFLINE_RECOVERY_RESTORED",
-                summary: "Independently restored pocket \(restored.pocketAddress) offline and re-bound biometryCurrentSet"
+                summary: "Restored wallet \(restored.pocketAddress) offline and re-bound Face ID"
             )
-            statusMessage = "Restored \(restored.pocketAddress) offline and bound to fresh Secure Enclave biometrics."
+            statusMessage = "Restored \(restored.pocketAddress) offline and locked with Face ID."
         } catch {
-            errorMessage = error.localizedDescription
+            errorMessage = "Couldn't unlock that backup file. Double-check your backup password and try again."
         }
     }
 }

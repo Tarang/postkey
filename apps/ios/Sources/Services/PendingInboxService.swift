@@ -268,6 +268,13 @@ public final class PendingInboxService {
             let session = WorkerAPIClient.makeHardenedNoRedirectSession()
             let task = session.webSocketTask(with: wsURL)
             activeWebSocket = task
+            defer {
+                task.cancel(with: .goingAway, reason: nil)
+                if activeWebSocket === task {
+                    activeWebSocket = nil
+                }
+                session.invalidateAndCancel()
+            }
             task.resume()
             connectionState = .websocketConnected
 

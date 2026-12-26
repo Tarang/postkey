@@ -321,8 +321,16 @@ pub fn build_display_model(
         .unwrap_or(false);
 
     let estimated_checks = EstimatedOutcomeAndChecks {
-        simulation_balance_diff: ctx.simulation_balance_diff.clone(),
-        simulation_block_ref: ctx.simulation_block_ref.clone(),
+        simulation_balance_diff: ctx
+            .simulation_balance_diff
+            .as_deref()
+            .map(|s| sanitize_untrusted_text(s, 240))
+            .filter(|s| !s.is_empty()),
+        simulation_block_ref: ctx
+            .simulation_block_ref
+            .as_deref()
+            .map(|s| sanitize_untrusted_text(s, 96))
+            .filter(|s| !s.is_empty()),
         price_sanity_status,
         counterparty: CounterpartyStatus {
             is_known_trusted,
@@ -391,6 +399,7 @@ fn resolve_recipient_label(
 /// inject BiDi overrides, control chars, newlines, or mimic system security alerts.
 pub fn sanitize_untrusted_text(input: &str, max_chars: usize) -> String {
     let mut cleaned = String::with_capacity(input.len().min(max_chars));
+    let mut char_count = 0usize;
     let mut prev_space = true;
     for ch in input.chars() {
         // Strip control characters, BiDi overrides, zero-width chars, Unicode Tag smuggling block,
@@ -416,13 +425,15 @@ pub fn sanitize_untrusted_text(input: &str, max_chars: usize) -> String {
         if ch.is_whitespace() {
             if !prev_space {
                 cleaned.push(' ');
+                char_count += 1;
                 prev_space = true;
             }
         } else {
             cleaned.push(ch);
+            char_count += 1;
             prev_space = false;
         }
-        if cleaned.chars().count() >= max_chars {
+        if char_count >= max_chars {
             break;
         }
     }

@@ -1,8 +1,16 @@
 import SwiftUI
 
+public enum PostkeyTab: Hashable, Sendable {
+    case home
+    case connectAI
+    case activity
+    case settings
+}
+
 public struct RootContentView: View {
     public let container: AppContainer
 
+    @State private var selectedTab: PostkeyTab = .home
     @State private var onboardingVM: OnboardingViewModel
     @State private var inboxVM: ApprovalInboxViewModel
     @State private var oauthVM: OAuthConsentViewModel
@@ -28,44 +36,46 @@ public struct RootContentView: View {
             if needsOnboarding {
                 OnboardingView(viewModel: onboardingVM)
             } else {
-                TabView {
-                    PendingInboxView(viewModel: inboxVM, container: container)
-                        .tabItem {
-                            Label("Inbox", systemImage: "tray.full")
-                        }
-                        .badge(container.inboxService.pendingApprovals.count)
+                TabView(selection: $selectedTab) {
+                    HomeDashboardView(
+                        inboxVM: inboxVM,
+                        oauthVM: oauthVM,
+                        freezeVM: freezeVM,
+                        container: container,
+                        selectedTab: $selectedTab
+                    )
+                    .tabItem {
+                        Label("Home", systemImage: "house.fill")
+                    }
+                    .badge(container.inboxService.pendingApprovals.count)
+                    .tag(PostkeyTab.home)
 
-                    ReceiveView(container: container)
+                    ConnectAIView(viewModel: oauthVM, container: container)
                         .tabItem {
-                            Label("Receive", systemImage: "qrcode")
-                        }
-
-                    OAuthConsentView(viewModel: oauthVM, container: container)
-                        .tabItem {
-                            Label("Agents", systemImage: "person.badge.key")
+                            Label("Connect AI", systemImage: "sparkles")
                         }
                         .badge(container.inboxService.pendingConsents.count)
-
-                    PanicFreezeView(viewModel: freezeVM)
-                        .tabItem {
-                            Label("Freeze", systemImage: "snowflake")
-                        }
+                        .tag(PostkeyTab.connectAI)
 
                     HistoryRecoveryView(viewModel: historyVM)
                         .tabItem {
-                            Label("History", systemImage: "clock.arrow.circlepath")
+                            Label("Activity", systemImage: "clock.arrow.circlepath")
                         }
+                        .tag(PostkeyTab.activity)
 
-                    SettingsView(container: container)
+                    SettingsView(container: container, freezeVM: freezeVM)
                         .tabItem {
-                            Label("Settings", systemImage: "gearshape")
+                            Label("Settings", systemImage: "gearshape.fill")
                         }
+                        .tag(PostkeyTab.settings)
                 }
+                .tint(PostkeyTheme.accent)
                 .onAppear {
                     container.biometricRecovery.refreshBiometryCapability()
                     container.startLiveServices()
                 }
             }
         }
+        .preferredColorScheme(.dark)
     }
 }

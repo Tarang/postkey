@@ -542,6 +542,27 @@ class SpendingKeyManager(
         }
     }
 
+    /**
+     * Safely discards an UNVERIFIED pre-funding pocket so a user can go Back / Start Over during
+     * onboarding (e.g., to pick Smart Wallet or a different backup password).
+     *
+     * Security invariant (#144.2): STRICTLY REFUSES to clear any pocket with `backupVerified == true`.
+     */
+    @Synchronized
+    fun clearUnverifiedPocket(): Boolean {
+        val rec = cachedRecord ?: return false
+        if (rec.backupVerified) return false
+        val alias = if (rec.pocketMode == PocketMode.SMART_ACCOUNT) {
+            SMART_ACCOUNT_P256_KEY_ALIAS
+        } else {
+            EOA_SPENDING_WRAP_KEY_ALIAS
+        }
+        runCatching { keystore.deleteKey(alias) }
+        storage.remove(RECORD_STORAGE_KEY)
+        cachedRecord = null
+        return true
+    }
+
     private fun persistRecord(record: SpendingPocketRecord) {
         storage.writeString(RECORD_STORAGE_KEY, json.encodeToString(SpendingPocketRecord.serializer(), record))
     }

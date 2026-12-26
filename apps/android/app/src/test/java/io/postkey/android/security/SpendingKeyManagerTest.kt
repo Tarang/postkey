@@ -301,4 +301,30 @@ class SpendingKeyManagerTest {
         assertEquals(BigInteger.valueOf(42), normalizedS)
         assertTrue(normalizedS <= P256SignatureCodec.P256_HALF_N)
     }
+
+    @Test
+    fun `clearUnverifiedPocket resets unverified setup but strictly refuses to clear verified pocket`() = runTest {
+        val ks = FakeKeystoreBackend(strongBoxAvailable = true)
+        val storage = InMemoryVaultBlobStorage()
+        val bridge = FakePostkeyCoreBridge()
+        val bio = FakeBiometricCryptoRunner()
+        val manager = SpendingKeyManager(ks, storage, bridge)
+
+        manager.provisionStandardEoaPocket("strong-passphrase-123".toCharArray(), bio)
+        assertFalse(manager.currentRecord!!.backupVerified)
+        assertTrue(manager.isProvisioned)
+
+        // Unverified pre-funding pocket can be cleared to Start Over (#144.2)
+        assertTrue(manager.clearUnverifiedPocket())
+        assertFalse(manager.isProvisioned)
+        assertFalse(ks.hasKey(SpendingKeyManager.EOA_SPENDING_WRAP_KEY_ALIAS))
+
+        // Once backup is verified, clearUnverifiedPocket MUST strictly refuse!
+        val created = manager.provisionStandardEoaPocket("strong-passphrase-456".toCharArray(), bio)
+        assertTrue(manager.verifyStandardBackupBeforeFunding(created.recoveryKitJson, "strong-passphrase-456".toCharArray()))
+        assertTrue(manager.isFundingUnlocked)
+        assertFalse(manager.clearUnverifiedPocket())
+        assertTrue(manager.isProvisioned)
+        assertTrue(ks.hasKey(SpendingKeyManager.EOA_SPENDING_WRAP_KEY_ALIAS))
+    }
 }

@@ -686,26 +686,43 @@ class PostkeyRepository(
         val oldIntent = oldGuaranteed.decodedIntent
         val newIntent = newGuaranteed.decodedIntent
         return when {
-            oldIntent is SupportedIntent.NativeTransfer && newIntent is SupportedIntent.NativeTransfer ->
+            oldIntent is SupportedIntent.NativeTransfer && newIntent is SupportedIntent.NativeTransfer -> {
+                val oldAmt = oldIntent.amountAtomic.toBigIntegerOrNull() ?: return false
+                val newAmt = newIntent.amountAtomic.toBigIntegerOrNull() ?: return false
+                val oldFee = oldIntent.maxTotalFeeNativeAtomic.toBigIntegerOrNull() ?: return false
+                val newFee = newIntent.maxTotalFeeNativeAtomic.toBigIntegerOrNull() ?: return false
                 oldIntent.recipient.equals(newIntent.recipient, ignoreCase = true) &&
-                    newIntent.amountAtomic.toBigInteger() <= oldIntent.amountAtomic.toBigInteger() &&
-                    newIntent.maxTotalFeeNativeAtomic.toBigInteger() <= oldIntent.maxTotalFeeNativeAtomic.toBigInteger()
+                    newAmt <= oldAmt &&
+                    newFee <= oldFee
+            }
 
-            oldIntent is SupportedIntent.Erc20Transfer && newIntent is SupportedIntent.Erc20Transfer ->
+            oldIntent is SupportedIntent.Erc20Transfer && newIntent is SupportedIntent.Erc20Transfer -> {
+                val oldAmt = oldIntent.amountAtomic.toBigIntegerOrNull() ?: return false
+                val newAmt = newIntent.amountAtomic.toBigIntegerOrNull() ?: return false
+                val oldFee = oldIntent.maxTotalFeeNativeAtomic.toBigIntegerOrNull() ?: return false
+                val newFee = newIntent.maxTotalFeeNativeAtomic.toBigIntegerOrNull() ?: return false
                 oldIntent.assetId == newIntent.assetId &&
                     oldIntent.recipient.equals(newIntent.recipient, ignoreCase = true) &&
-                    newIntent.amountAtomic.toBigInteger() <= oldIntent.amountAtomic.toBigInteger() &&
-                    newIntent.maxTotalFeeNativeAtomic.toBigInteger() <= oldIntent.maxTotalFeeNativeAtomic.toBigInteger()
+                    newAmt <= oldAmt &&
+                    newFee <= oldFee
+            }
 
-            oldIntent is SupportedIntent.ExactInputSwap && newIntent is SupportedIntent.ExactInputSwap ->
+            oldIntent is SupportedIntent.ExactInputSwap && newIntent is SupportedIntent.ExactInputSwap -> {
+                val oldIn = oldIntent.amountInAtomic.toBigIntegerOrNull() ?: return false
+                val newIn = newIntent.amountInAtomic.toBigIntegerOrNull() ?: return false
+                val oldMinOut = oldIntent.minimumOutAtomic.toBigIntegerOrNull() ?: return false
+                val newMinOut = newIntent.minimumOutAtomic.toBigIntegerOrNull() ?: return false
+                val oldFee = oldIntent.maxTotalFeeNativeAtomic.toBigIntegerOrNull() ?: return false
+                val newFee = newIntent.maxTotalFeeNativeAtomic.toBigIntegerOrNull() ?: return false
                 oldIntent.assetIn == newIntent.assetIn &&
                     oldIntent.assetOut == newIntent.assetOut &&
                     oldIntent.recipient.equals(newIntent.recipient, ignoreCase = true) &&
                     oldIntent.adapter.adapterId == newIntent.adapter.adapterId &&
                     oldIntent.adapter.routerAddress.equals(newIntent.adapter.routerAddress, ignoreCase = true) &&
-                    newIntent.amountInAtomic.toBigInteger() <= oldIntent.amountInAtomic.toBigInteger() &&
-                    newIntent.minimumOutAtomic.toBigInteger() >= oldIntent.minimumOutAtomic.toBigInteger() &&
-                    newIntent.maxTotalFeeNativeAtomic.toBigInteger() <= oldIntent.maxTotalFeeNativeAtomic.toBigInteger()
+                    newIn <= oldIn &&
+                    newMinOut >= oldMinOut &&
+                    newFee <= oldFee
+            }
 
             else -> false
         }
@@ -985,11 +1002,13 @@ class PostkeyRepository(
                 val resp = workerApi.setCoordinatorFreeze(cfg, frozen = true, reason = reason)
                 coordinatorSynced = resp.frozen
                 for (tx in resp.pendingSubmittedTxs) {
-                    if (residual.none { it.txHash.equals(tx.txHash, ignoreCase = true) }) {
+                    val txHashStr = tx.txHash?.takeIf { it.isNotBlank() } ?: "pending:${tx.approvalId}"
+                    val resolvedChainId = tx.chainId ?: chainIdFromSlug(tx.chain)
+                    if (residual.none { it.approvalId == tx.approvalId || it.txHash.equals(txHashStr, ignoreCase = true) }) {
                         residual += PendingBroadcastTx(
                             approvalId = tx.approvalId,
-                            txHash = tx.txHash,
-                            chainId = tx.chainId,
+                            txHash = txHashStr,
+                            chainId = resolvedChainId,
                             nonce = tx.nonce ?: 0L,
                             state = tx.state,
                             submittedAtEpochSec = resp.updatedAt
@@ -1068,7 +1087,10 @@ class PostkeyRepository(
         val cfg = pairedConfig ?: throw IllegalStateException("Worker not paired")
         workerApi.decideOAuthConsent(cfg, consent.consentId, approve)
         val safeClient = AntiPoisoningFormatter.sanitizeUntrustedText(consent.clientName, 48)
-        val safeHost = AntiPoisoningFormatter.sanitizeUntrustedText(consent.redirectHost, 64)
+        val rawEffectiveHost = consent.redirectHost.trim().ifBlank {
+            runCatching { consent.redirectUri.trim().toHttpUrl().host }.getOrDefault("")
+        }
+        val safeHost = AntiPoisoningFormatter.sanitizeUntrustedText(rawEffectiveHost, 64)
         authLogStore.append(
             action = if (approve) "OAUTH_CONSENT_APPROVED" else "OAUTH_CONSENT_DENIED",
             details = "client=$safeClient host=$safeHost scopes=${consent.scopes.joinToString(",")}"
@@ -1089,19 +1111,36 @@ class PostkeyRepository(
         if (nowEpochSec > consent.expiresAt) {
             return "OAuth consent request has expired"
         }
-        if (AntiPoisoningFormatter.hasSuspiciousHomoglyph(consent.redirectHost)) {
+        if (consent.redirectHost.isNotBlank() && AntiPoisoningFormatter.hasSuspiciousHomoglyph(consent.redirectHost)) {
             return "Redirect host contains suspicious Unicode/homoglyph characters"
+        }
+        if (AntiPoisoningFormatter.hasSuspiciousHomoglyph(consent.redirectUri)) {
+            return "Redirect URI contains suspicious Unicode/homoglyph characters"
         }
         val parsedUri = runCatching { consent.redirectUri.trim().toHttpUrl() }.getOrNull()
             ?: return "Malformed OAuth redirect_uri"
+        if (AntiPoisoningFormatter.hasSuspiciousHomoglyph(parsedUri.host)) {
+            return "Parsed redirect host contains suspicious Unicode/homoglyph characters"
+        }
         val isLoopback = parsedUri.host == "127.0.0.1" || parsedUri.host == "localhost" || parsedUri.host == "::1"
         if (parsedUri.scheme != "https" && !(parsedUri.scheme == "http" && isLoopback)) {
             return "OAuth redirect_uri must use HTTPS (or loopback HTTP)"
         }
-        if (!parsedUri.host.equals(consent.redirectHost.trim(), ignoreCase = true)) {
+        if (consent.redirectHost.isNotBlank() &&
+            !parsedUri.host.equals(consent.redirectHost.trim(), ignoreCase = true)
+        ) {
             return "OAuth redirect_uri host '${parsedUri.host}' does not match displayed redirect_host '${consent.redirectHost}'"
         }
         return null
+    }
+
+    private fun chainIdFromSlug(slug: String?): Long = when (slug?.trim()?.lowercase()) {
+        "base" -> 8453L
+        "base-sepolia" -> 84532L
+        "arbitrum", "arbitrum-one" -> 42161L
+        "arbitrum-sepolia" -> 421614L
+        "ethereum", "mainnet" -> 1L
+        else -> 0L
     }
 
     suspend fun rotateDeviceKemAndSync(): Long {
@@ -1121,6 +1160,58 @@ class PostkeyRepository(
             details = "kem_key_version=${updatedPubs.kemKeyVersion}"
         )
         return updatedPubs.kemKeyVersion
+    }
+
+    /**
+     * Mints a scoped read/propose-only API key for an AI agent (Grok, Claude, OpenClaw, CLI)
+     * via `POST /v1/device/tokens` using `device-auth` (NEVER touches spending keys or logs the raw token!).
+     */
+    suspend fun mintAgentToken(
+        name: String,
+        clientId: String? = null,
+        scopes: List<String> = AllowedOAuthScopes.DEFAULT_AGENT_SCOPES,
+        expiresInSeconds: Long? = 90L * 86_400L
+    ): MintedAgentTokenResponse {
+        val cfg = pairedConfig ?: throw IllegalStateException("Connect your server first")
+        val cleanName = AntiPoisoningFormatter.sanitizeUntrustedText(name, 48).ifBlank { "AI Agent" }
+        val cleanClientId = clientId
+            ?.trim()
+            ?.lowercase()
+            ?.replace(Regex("[^a-z0-9._-]"), "-")
+            ?.take(48)
+            ?.takeIf { it.isNotBlank() }
+        require(scopes.isNotEmpty()) { "At least one permission is required" }
+        val forbidden = AllowedOAuthScopes.forbiddenScopesIn(scopes)
+        require(forbidden.isEmpty()) { "Forbidden permission(s): ${forbidden.joinToString(", ")}" }
+
+        val resp = workerApi.createAgentToken(
+            config = cfg,
+            request = CreateAgentTokenRequest(
+                name = cleanName,
+                clientId = cleanClientId,
+                scopes = scopes.distinct(),
+                expiresInSeconds = expiresInSeconds
+            )
+        )
+        authLogStore.append(
+            action = "AGENT_TOKEN_MINTED",
+            details = "agent=$cleanName token_id=${resp.tokenId}"
+        )
+        return resp
+    }
+
+    suspend fun listAgentTokens(): List<AgentTokenSummaryDto> {
+        val cfg = pairedConfig ?: return emptyList()
+        return workerApi.listAgentTokens(cfg).tokens
+    }
+
+    suspend fun revokeAgentToken(tokenId: String) {
+        val cfg = pairedConfig ?: throw IllegalStateException("Connect your server first")
+        workerApi.revokeAgentToken(cfg, tokenId)
+        authLogStore.append(
+            action = "AGENT_TOKEN_REVOKED",
+            details = "token_id=$tokenId"
+        )
     }
 
     private fun recordCommittedSpendIntoLocalPolicy(

@@ -237,9 +237,37 @@ class WorkerApiClient(
         clientId: String,
         muted: Boolean
     ) {
-        val safeClient = validatePathSegment("clientId", clientId)
+        val encodedClient = encodeClientIdPathSegment(clientId)
         val body = json.encodeToString(MuteAgentRequest.serializer(), MuteAgentRequest(muted))
-        executeSignedPostUnit(config, "/v1/device/agents/$safeClient/mute", body)
+        executeSignedPostUnit(config, "/v1/device/agents/$encodedClient/mute", body)
+    }
+
+    /**
+     * Percent-encodes an agent `client_id` (including OAuth CIMD `https://...` URLs) as a single
+     * URL path segment matching Worker's `decodeURIComponent`, rejecting empty/control chars/len > 256 (#130.3).
+     */
+    internal fun encodeClientIdPathSegment(clientId: String): String {
+        val trimmed = clientId.trim()
+        require(trimmed.isNotEmpty() && trimmed.length <= 256) {
+            "Invalid agent clientId length"
+        }
+        require(trimmed.none { it.code < 0x20 || it.code == 0x7F }) {
+            "Invalid control character in agent clientId"
+        }
+        val sb = StringBuilder(trimmed.length * 2)
+        for (b in trimmed.toByteArray(Charsets.UTF_8)) {
+            val u = b.toInt() and 0xFF
+            val isUnreserved = (u in 'A'.code..'Z'.code) ||
+                (u in 'a'.code..'z'.code) ||
+                (u in '0'.code..'9'.code) ||
+                u == '-'.code || u == '.'.code || u == '_'.code || u == '~'.code
+            if (isUnreserved) {
+                sb.append(u.toChar())
+            } else {
+                sb.append("%%%02X".format(u))
+            }
+        }
+        return sb.toString()
     }
 
     suspend fun decideOAuthConsent(
@@ -268,6 +296,25 @@ class WorkerApiClient(
     suspend fun revokeDevice(config: PairedWorkerConfig, deviceId: String, reason: String? = null) {
         val body = json.encodeToString(RevokeDeviceRequest.serializer(), RevokeDeviceRequest(deviceId, reason))
         executeSignedPostUnit(config, "/v1/device/revoke", body)
+    }
+
+    suspend fun createAgentToken(
+        config: PairedWorkerConfig,
+        request: CreateAgentTokenRequest
+    ): MintedAgentTokenResponse {
+        require(request.scopes.isNotEmpty()) { "At least one permission scope is required" }
+        val forbidden = AllowedOAuthScopes.forbiddenScopesIn(request.scopes)
+        require(forbidden.isEmpty()) { "Forbidden agent scope(s): ${forbidden.joinToString(", ")}" }
+        val body = json.encodeToString(CreateAgentTokenRequest.serializer(), request)
+        return executeSignedPost(config, "/v1/device/tokens", body, MintedAgentTokenResponse.serializer())
+    }
+
+    suspend fun listAgentTokens(config: PairedWorkerConfig): ListAgentTokensResponse =
+        executeSignedGet(config, "/v1/device/tokens", ListAgentTokensResponse.serializer())
+
+    suspend fun revokeAgentToken(config: PairedWorkerConfig, tokenId: String) {
+        val safeId = validatePathSegment("tokenId", tokenId)
+        executeSignedDeleteUnit(config, "/v1/device/tokens/$safeId")
     }
 
     suspend fun fetchEvents(
@@ -378,6 +425,31 @@ class WorkerApiClient(
         val reqBuilder = Request.Builder()
             .url(config.workerUrl.trimEnd('/') + pathAndQuery)
             .post(bodyBytes.toRequestBody(JSON_MEDIA_TYPE))
+            .header("Accept", "application/json")
+        headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+        withContext(Dispatchers.IO) {
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    throw parseWorkerError(resp.code, resp.body?.string().orEmpty())
+                }
+            }
+        }
+    }
+
+    private suspend fun executeSignedDeleteUnit(
+        config: PairedWorkerConfig,
+        pathAndQuery: String
+    ) {
+        validateWorkerBaseUrl(config.workerUrl)
+        val headers = buildSignedDeviceHeaders(
+            method = "DELETE",
+            pathAndQuery = pathAndQuery,
+            bodyBytes = ByteArray(0),
+            workerId = config.workerId
+        )
+        val reqBuilder = Request.Builder()
+            .url(config.workerUrl.trimEnd('/') + pathAndQuery)
+            .delete()
             .header("Accept", "application/json")
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
         withContext(Dispatchers.IO) {

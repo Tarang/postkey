@@ -77,7 +77,13 @@ impl AuthLog {
 
     pub fn append(&mut self, input: AuthLogEventInput) -> Result<AuthLogEntry, SignerError> {
         let (seq, prev_hash_hex) = match self.entries.last() {
-            Some(last) => (last.seq + 1, last.entry_hash_hex.clone()),
+            Some(last) => {
+                let next_seq = last
+                    .seq
+                    .checked_add(1)
+                    .ok_or_else(|| SignerError::AuthLogIntegrity("auth log sequence overflow".into()))?;
+                (next_seq, last.entry_hash_hex.clone())
+            }
             None => (1, GENESIS_PREV_HASH_HEX.to_string()),
         };
         let entry_hash_hex = compute_entry_hash(seq, &prev_hash_hex, &input)?;

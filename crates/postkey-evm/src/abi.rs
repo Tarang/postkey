@@ -397,12 +397,13 @@ fn decode_guarded_swap_tuple(t: &[u8]) -> Result<GuardedSwapParams, EvmError> {
     let cd_len = decode_usize_offset(&t[288..320])?;
     let padded = pad32_len(cd_len)?;
     let expected_t_len = 320usize.checked_add(padded).ok_or(EvmError::Overflow)?;
+    let cd_end = 320usize.checked_add(cd_len).ok_or(EvmError::Overflow)?;
     if t.len() != expected_t_len {
         return Err(EvmError::AbiDecode(
             "trailing or truncated bytes in GuardedSwapParams".into(),
         ));
     }
-    if t[320 + cd_len..expected_t_len].iter().any(|&b| b != 0) {
+    if t[cd_end..expected_t_len].iter().any(|&b| b != 0) {
         return Err(EvmError::AbiDecode(
             "non-zero trailing padding in GuardedSwapParams routerCalldata".into(),
         ));
@@ -416,7 +417,7 @@ fn decode_guarded_swap_tuple(t: &[u8]) -> Result<GuardedSwapParams, EvmError> {
         min_gain,
         router,
         allowance_target,
-        router_calldata: t[320..320 + cd_len].to_vec(),
+        router_calldata: t[320..cd_end].to_vec(),
     })
 }
 
@@ -489,6 +490,7 @@ pub fn decode_account_execute(data: &[u8]) -> Result<BatchCall, EvmError> {
     let bytes_len = decode_usize_offset(&body[96..128])?;
     let padded = pad32_len(bytes_len)?;
     let expected_total = 128usize.checked_add(padded).ok_or(EvmError::Overflow)?;
+    let data_end = 128usize.checked_add(bytes_len).ok_or(EvmError::Overflow)?;
     if body.len() != expected_total {
         return Err(EvmError::AbiDecode(format!(
             "execute() trailing or truncated bytes: got {}, expected {}",
@@ -496,7 +498,7 @@ pub fn decode_account_execute(data: &[u8]) -> Result<BatchCall, EvmError> {
             expected_total
         )));
     }
-    if body[128 + bytes_len..expected_total].iter().any(|&b| b != 0) {
+    if body[data_end..expected_total].iter().any(|&b| b != 0) {
         return Err(EvmError::AbiDecode(
             "non-zero trailing padding in execute() bytes".into(),
         ));
@@ -504,7 +506,7 @@ pub fn decode_account_execute(data: &[u8]) -> Result<BatchCall, EvmError> {
     Ok(BatchCall {
         target,
         value,
-        data: body[128..128 + bytes_len].to_vec(),
+        data: body[128..data_end].to_vec(),
     })
 }
 
@@ -578,7 +580,8 @@ pub fn decode_account_execute_batch(data: &[u8]) -> Result<Vec<BatchCall>, EvmEr
                 "non-canonical or overlapping tuple offset in executeBatch: got {off}, expected {expected_cursor}"
             )));
         }
-        if elems.len() < off + 128 {
+        let header_end = off.checked_add(128).ok_or(EvmError::Overflow)?;
+        if elems.len() < header_end {
             return Err(EvmError::AbiDecode("truncated tuple in executeBatch".into()));
         }
         let tuple = &elems[off..];
@@ -593,12 +596,14 @@ pub fn decode_account_execute_batch(data: &[u8]) -> Result<Vec<BatchCall>, EvmEr
         let bytes_len = decode_usize_offset(&tuple[96..128])?;
         let padded = pad32_len(bytes_len)?;
         let tuple_len = 128usize.checked_add(padded).ok_or(EvmError::Overflow)?;
-        if elems.len() < off + tuple_len {
+        let tuple_end = off.checked_add(tuple_len).ok_or(EvmError::Overflow)?;
+        if elems.len() < tuple_end {
             return Err(EvmError::AbiDecode(
                 "truncated call data inside executeBatch".into(),
             ));
         }
-        if tuple[128 + bytes_len..tuple_len].iter().any(|&b| b != 0) {
+        let data_end = 128usize.checked_add(bytes_len).ok_or(EvmError::Overflow)?;
+        if tuple[data_end..tuple_len].iter().any(|&b| b != 0) {
             return Err(EvmError::AbiDecode(
                 "non-zero trailing padding inside executeBatch tuple".into(),
             ));
@@ -606,9 +611,9 @@ pub fn decode_account_execute_batch(data: &[u8]) -> Result<Vec<BatchCall>, EvmEr
         calls.push(BatchCall {
             target,
             value,
-            data: tuple[128..128 + bytes_len].to_vec(),
+            data: tuple[128..data_end].to_vec(),
         });
-        expected_cursor = off.checked_add(tuple_len).ok_or(EvmError::Overflow)?;
+        expected_cursor = tuple_end;
     }
 
     if expected_cursor != elems.len() {
@@ -693,5 +698,25 @@ mod tests {
         let (dec_guard, dec_params) = decode_account_execute_guarded_swap(&gs_bytes).unwrap();
         assert_eq!(dec_guard, guard);
         assert_eq!(dec_params, params);
+
+        // Crafted integer-overflow bytes_len (u64::MAX - 64) MUST return Err without panicking!
+        let mut crafted_batch = Vec::new();
+        crafted_batch.extend_from_slice(&selectors::ACCOUNT_EXECUTE_BATCH);
+        crafted_batch.extend_from_slice(&encode_u64_word(32)); // array offset
+        crafted_batch.extend_from_slice(&encode_u64_word(1)); // count = 1
+        crafted_batch.extend_from_slice(&encode_u64_word(32)); // elem[0] offset = 32
+        crafted_batch.extend_from_slice(&encode_address_word(Address::new([0x11; 20])));
+        crafted_batch.extend_from_slice(&encode_u64_word(0));
+        crafted_batch.extend_from_slice(&encode_u64_word(96)); // data offset
+        crafted_batch.extend_from_slice(&encode_u64_word(u64::MAX - 160)); // huge bytes_len!
+        assert!(decode_account_execute_batch(&crafted_batch).is_err());
+
+        let mut crafted_exec = Vec::new();
+        crafted_exec.extend_from_slice(&selectors::ACCOUNT_EXECUTE);
+        crafted_exec.extend_from_slice(&encode_address_word(Address::new([0x11; 20])));
+        crafted_exec.extend_from_slice(&encode_u64_word(0));
+        crafted_exec.extend_from_slice(&encode_u64_word(96));
+        crafted_exec.extend_from_slice(&encode_u64_word(u64::MAX - 100));
+        assert!(decode_account_execute(&crafted_exec).is_err());
     }
 }

@@ -2,34 +2,33 @@ package io.postkey.android.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.postkey.android.bridge.AntiPoisoningFormatter
+import io.postkey.android.ui.components.AdaptivePageContainer
 import io.postkey.android.ui.components.ChunkedAddressDisplay
+import io.postkey.android.ui.components.PostkeyCard
+import io.postkey.android.ui.components.PostkeyTopBar
 import io.postkey.android.ui.components.QrCodeGenerator
+import io.postkey.android.ui.components.SensitiveClipboard
 import io.postkey.android.ui.state.PostkeyUiState
 import io.postkey.android.ui.theme.PostkeyColors
 
@@ -38,39 +37,30 @@ import io.postkey.android.ui.theme.PostkeyColors
  *
  * Security invariants:
  * - Deposit QR codes are generated strictly locally on this phone — NEVER served by the Worker or MCP widget.
- * - Locked behind mandatory backup verification gate for Standard Pocket (Option B).
+ * - Locked behind mandatory backup verification gate for Standard Wallet.
  */
 @Composable
 fun ReceiveScreen(
     uiState: PostkeyUiState,
-    onGoToBackupVerify: () -> Unit
+    onGoToBackupVerify: () -> Unit,
+    onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    var copied by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
+    AdaptivePageContainer(
+        topBar = {
+            PostkeyTopBar(
+                title = "Receive Funds",
+                subtitle = "Verified directly on this phone",
+                onBack = onBack
+            )
+        }
     ) {
-        Text(
-            text = "Receive / Fund Agent Pocket",
-            color = PostkeyColors.TextPrimary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.fillMaxWidth()
-        )
-
         if (!uiState.canShowReceiveAddress || uiState.pocketAddress.isNullOrBlank()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(PostkeyColors.WarningAmberContainer, RoundedCornerShape(12.dp))
-                    .border(1.dp, PostkeyColors.WarningAmber, RoundedCornerShape(12.dp))
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            PostkeyCard(
+                containerColor = PostkeyColors.WarningAmberContainer,
+                borderColor = PostkeyColors.WarningAmber
             ) {
                 Text(
                     text = "Deposit Address Locked",
@@ -80,18 +70,22 @@ fun ReceiveScreen(
                 )
                 Text(
                     text = if (uiState.isKeyPermanentlyInvalidated) {
-                        "Your spending key was invalidated after biometric changes. Recover your pocket before funding."
+                        "Your wallet key needs recovery after biometric changes before funding."
                     } else {
-                        "Complete mandatory offline Argon2id backup verification before funding your Standard Pocket."
+                        "Finish your quick backup check before adding funds to your wallet."
                     },
                     color = PostkeyColors.TextPrimary,
                     fontSize = 13.sp
                 )
-                Button(onClick = onGoToBackupVerify, modifier = Modifier.fillMaxWidth()) {
-                    Text("Complete Verification / Recovery")
+                Button(
+                    onClick = onGoToBackupVerify,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Finish Backup Check")
                 }
             }
-            return@Column
+            return@AdaptivePageContainer
         }
 
         val addr = uiState.pocketAddress
@@ -99,47 +93,53 @@ fun ReceiveScreen(
         val chunked = remember(addr) { AntiPoisoningFormatter.formatMiddleHighlightAddress(addr) }
 
         Box(
-            modifier = Modifier
-                .background(Color.White, RoundedCornerShape(16.dp))
-                .padding(16.dp)
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
         ) {
-            Image(
-                bitmap = qrBitmap,
-                contentDescription = "Pocket Deposit QR Code",
-                modifier = Modifier.size(220.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .background(Color.White, RoundedCornerShape(20.dp))
+                    .padding(18.dp)
+            ) {
+                Image(
+                    bitmap = qrBitmap,
+                    contentDescription = "Wallet Deposit QR Code",
+                    modifier = Modifier.size(220.dp)
+                )
+            }
         }
 
         ChunkedAddressDisplay(model = chunked, isSuspicious = false)
 
         Button(
             onClick = {
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                cm?.setPrimaryClip(ClipData.newPlainText("Postkey Pocket Address", addr))
+                SensitiveClipboard.copyPublic(context, "Postkey Wallet Address", addr)
+                copied = true
             },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Text("Copy Pocket Address")
-        }
-
-        Column(
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .background(PostkeyColors.Surface, RoundedCornerShape(10.dp))
-                .border(1.dp, PostkeyColors.Border, RoundedCornerShape(10.dp))
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+                .height(50.dp)
         ) {
+            Text(
+                if (copied) "Address Copied" else "Copy Wallet Address",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        PostkeyCard {
             Text(
                 text = "Phone-Only Deposit Guarantee",
                 color = PostkeyColors.HardwareGreen,
                 fontWeight = FontWeight.Bold,
-                fontSize = 12.sp
+                fontSize = 13.sp
             )
             Text(
-                text = "Only deposit to addresses displayed directly on this phone. Postkey NEVER renders deposit QR codes inside AI chat or Worker-hosted MCP widgets.",
+                text = "Only deposit to addresses shown directly on this phone. Postkey never displays deposit QR codes inside AI chat.",
                 color = PostkeyColors.TextSecondary,
-                fontSize = 12.sp
+                fontSize = 12.sp,
+                lineHeight = 18.sp
             )
         }
     }

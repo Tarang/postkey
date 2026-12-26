@@ -1,17 +1,44 @@
 import Foundation
 import Observation
 
-/// Manages OAuth 2.1 `/authorize` phone-approved agent consents, scoped static Bearer tokens,
-/// and per-agent local Mute controls (all via `device-auth`, never unlocking spending keys!).
+public enum AgentPreset: String, CaseIterable, Identifiable, Sendable {
+    case grok = "Grok Bot"
+    case claude = "Claude"
+    case openClaw = "OpenClaw"
+    case cli = "Postkey CLI"
+
+    public var id: String { rawValue }
+
+    public var subtitle: String {
+        switch self {
+        case .grok: return "xAI / MCP client"
+        case .claude: return "Claude Desktop / Code"
+        case .openClaw: return "Autonomous agent"
+        case .cli: return "Terminal & scripts"
+        }
+    }
+
+    public var systemImage: String {
+        switch self {
+        case .grok: return "sparkles"
+        case .claude: return "bubble.left.and.text.bubble.right.fill"
+        case .openClaw: return "cpu.fill"
+        case .cli: return "terminal.fill"
+        }
+    }
+}
+
+/// Manages MCP connections, OAuth 2.1 `/authorize` phone-approved agent consents,
+/// scoped agent API keys, and per-agent local Mute controls (via `device-auth` ONLY —
+/// never unlocks spending keys!).
 @MainActor
 @Observable
 public final class OAuthConsentViewModel {
     public var tokens: [ScopedBearerTokenInfo] = []
     public var newTokenLabel: String = ""
-    public var selectedNewTokenScopes: Set<AllowedAgentScope> = [
-        .portfolioRead, .inspectRead, .quoteCreate, .approvalRequest, .approvalRead
-    ]
+    public var selectedNewTokenScopes: Set<AllowedAgentScope> = Set(AllowedAgentScope.allCases)
     public var newlyMintedSecretToken: String?
+    public var newlyMintedAgentLabel: String?
     public var errorMessage: String?
     public var isBusy: Bool = false
 
@@ -23,6 +50,51 @@ public final class OAuthConsentViewModel {
 
     public var pendingConsents: [PendingOAuthConsentDTO] {
         container.inboxService.pendingConsents
+    }
+
+    /// Active user-facing connected agents (strictly excludes revoked & internal `oauth_refresh` tokens).
+    public var activeConnectedAgents: [ScopedBearerTokenInfo] {
+        tokens.filter(\.isActiveDisplayAgent)
+    }
+
+    public var isServerPaired: Bool {
+        container.policyStore.pairedWorker != nil
+    }
+
+    public var mcpServerURLString: String? {
+        guard let worker = container.policyStore.pairedWorker else { return nil }
+        let base = worker.workerURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return "\(base)/mcp"
+    }
+
+    public var workerBaseURLString: String? {
+        container.policyStore.pairedWorker?.workerURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    public func readyToUseConfigSnippet(agentLabel: String, token: String) -> String {
+        let mcpUrl = mcpServerURLString ?? "https://your-worker.workers.dev/mcp"
+        let baseUrl = workerBaseURLString ?? "https://your-worker.workers.dev"
+        if agentLabel == AgentPreset.cli.rawValue {
+            // NEVER pass secrets via CLI flags (shell history / ps exposure); `postkey login` prompts on stdin!
+            return "postkey login --url \(baseUrl)"
+        }
+        return """
+        {
+          "mcpServers": {
+            "postkey": {
+              "url": "\(mcpUrl)",
+              "headers": {
+                "Authorization": "Bearer \(token)"
+              }
+            }
+          }
+        }
+        """
+    }
+
+    public func clearNewlyMintedToken() {
+        newlyMintedSecretToken = nil
+        newlyMintedAgentLabel = nil
     }
 
     public func refreshTokens() async {
@@ -41,30 +113,30 @@ public final class OAuthConsentViewModel {
         errorMessage = nil
         if approve {
             guard !consent.scopes.isEmpty else {
-                errorMessage = "Blocked OAuth consent with empty scopes."
+                errorMessage = "Blocked login request with empty permissions."
                 return
             }
             let nowSec = Int64(Date().timeIntervalSince1970)
             guard nowSec <= consent.expiresAt else {
-                errorMessage = "OAuth consent request has expired."
+                errorMessage = "This agent login request has expired."
                 return
             }
             guard let uri = URL(string: consent.redirectUri),
                   let scheme = uri.scheme?.lowercased(),
                   let host = uri.host?.lowercased(),
                   scheme == "https" || (scheme == "http" && (host == "127.0.0.1" || host == "localhost")) else {
-                errorMessage = "Blocked insecure OAuth redirect URI: \(consent.redirectUri)"
+                errorMessage = "Blocked insecure redirect URL: \(consent.redirectUri)"
                 return
             }
             let forbidden = AllowedAgentScope.forbiddenScopes(in: consent.scopes)
             guard forbidden.isEmpty else {
-                errorMessage = "Blocked forbidden OAuth scopes: \(forbidden.joined(separator: ", "))"
+                errorMessage = "Blocked unsafe requested permissions: \(forbidden.joined(separator: ", "))"
                 return
             }
         }
         guard let worker = container.policyStore.pairedWorker,
               let handle = try? container.loadOrInitializeDeviceIdentity() else {
-            errorMessage = "Worker not paired."
+            errorMessage = "Connect your Postkey server first."
             return
         }
 
@@ -80,7 +152,7 @@ public final class OAuthConsentViewModel {
             )
             container.authLog.append(
                 eventType: approve ? "OAUTH_CONSENT_APPROVED" : "OAUTH_CONSENT_DENIED",
-                summary: "\(approve ? "Approved" : "Denied") OAuth client '\(consent.clientName)' (\(consent.redirectHost)) scopes=\(consent.scopes.joined(separator: ","))"
+                summary: "\(approve ? "Approved" : "Denied") AI client '\(consent.clientName)' (\(consent.redirectHost))"
             )
             await container.inboxService.refreshNow(deviceHandle: handle)
         } catch {
@@ -88,20 +160,27 @@ public final class OAuthConsentViewModel {
         }
     }
 
+    /// 1-tap preset agent creation with all 6 safe read+propose+cancel permissions (NEVER signing permissions!).
+    public func mintPresetAgentToken(_ preset: AgentPreset) async {
+        newTokenLabel = preset.rawValue
+        selectedNewTokenScopes = Set(AllowedAgentScope.allCases)
+        await mintStaticBearerToken()
+    }
+
     public func mintStaticBearerToken() async {
         errorMessage = nil
         let label = newTokenLabel.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !label.isEmpty else {
-            errorMessage = "Enter a label for the agent/CLI token."
+            errorMessage = "Enter a name for this AI agent."
             return
         }
         guard !selectedNewTokenScopes.isEmpty else {
-            errorMessage = "Select at least one allowed read/quote scope."
+            errorMessage = "Select at least one permission."
             return
         }
         guard let worker = container.policyStore.pairedWorker,
               let handle = try? container.loadOrInitializeDeviceIdentity() else {
-            errorMessage = "Pair with your Worker first."
+            errorMessage = "Connect your Postkey server first."
             return
         }
 
@@ -116,10 +195,11 @@ public final class OAuthConsentViewModel {
                 deviceHandle: handle
             )
             newlyMintedSecretToken = minted.token
+            newlyMintedAgentLabel = label
             newTokenLabel = ""
             container.authLog.append(
                 eventType: "BEARER_TOKEN_MINTED",
-                summary: "Minted static token \(minted.tokenId) ('\(label)') with scopes \(minted.scopes.joined(separator: ","))"
+                summary: "Connected AI agent '\(label)' (\(minted.tokenId))"
             )
             await refreshTokens()
         } catch {
@@ -132,14 +212,14 @@ public final class OAuthConsentViewModel {
               let handle = try? container.loadOrInitializeDeviceIdentity() else { return }
         do {
             try await container.workerClient.revokeScopedToken(tokenId: token.tokenId, worker: worker, deviceHandle: handle)
-            container.authLog.append(eventType: "BEARER_TOKEN_REVOKED", summary: "Revoked token \(token.tokenId) ('\(token.label)')")
+            container.authLog.append(eventType: "BEARER_TOKEN_REVOKED", summary: "Disconnected AI agent '\(token.label)'")
             await refreshTokens()
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
-    /// Toggles per-agent local mute (works offline immediately + best-effort Worker sync, ZERO spending key touch!).
+    /// Toggles per-agent local mute (works offline immediately + best-effort server sync, ZERO spending key touch!).
     public func toggleAgentMute(clientId: String) async {
         let nextMuted = !container.policyStore.isAgentMuted(clientId)
         container.policyStore.setAgentMuted(clientId, muted: nextMuted)

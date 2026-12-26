@@ -291,15 +291,31 @@ object RustFfiCodecs {
             return json.decodeFromString(ClearSigningDisplayModel.serializer(), rawJson)
         }
 
-        val gc = root["guaranteed_constraints"]!!.jsonObject
-        val ec = root["estimated_checks"]!!.jsonObject
-        val uc = root["untrusted_context"]!!.jsonObject
+        val gc = requireNotNull(root["guaranteed_constraints"] as? JsonObject) {
+            "Missing guaranteed_constraints in Rust display model"
+        }
+        val ec = requireNotNull(root["estimated_checks"] as? JsonObject) {
+            "Missing estimated_checks in Rust display model"
+        }
+        val uc = requireNotNull(root["untrusted_context"] as? JsonObject) {
+            "Missing untrusted_context in Rust display model"
+        }
 
-        val recipient = gc["recipient_address"]!!.jsonPrimitive.content
-        val chainId = gc["chain_id"]!!.jsonPrimitive.longOrNull ?: 0L
-        val assetInId = gc["asset_in_id"]!!.jsonPrimitive.content
-        val amountInAtomic = gc["amount_in_atomic"]!!.jsonPrimitive.content
-        val maxFeeAtomic = gc["max_total_fee_native_atomic"]!!.jsonPrimitive.content
+        val recipient = requireNotNull(gc["recipient_address"]?.jsonPrimitive?.contentOrNull) {
+            "Missing recipient_address in Rust display model"
+        }
+        val chainId = requireNotNull(gc["chain_id"]?.jsonPrimitive?.longOrNull) {
+            "Missing chain_id in Rust display model"
+        }
+        val assetInId = requireNotNull(gc["asset_in_id"]?.jsonPrimitive?.contentOrNull) {
+            "Missing asset_in_id in Rust display model"
+        }
+        val amountInAtomic = requireNotNull(gc["amount_in_atomic"]?.jsonPrimitive?.contentOrNull) {
+            "Missing amount_in_atomic in Rust display model"
+        }
+        val maxFeeAtomic = requireNotNull(gc["max_total_fee_native_atomic"]?.jsonPrimitive?.contentOrNull) {
+            "Missing max_total_fee_native_atomic in Rust display model"
+        }
         val assetOutId = gc["asset_out_id"]?.jsonPrimitive?.contentOrNull
         val minOutAtomic = gc["minimum_out_atomic"]?.jsonPrimitive?.contentOrNull
         val deadline = gc["deadline_unix"]?.jsonPrimitive?.longOrNull

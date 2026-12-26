@@ -17,9 +17,9 @@ public struct MiddleHighlightAddressView: View {
 
     public var body: some View {
         let chunks = AddressFormatting.chunkWithMiddleHighlight(address)
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             LazyVGrid(
-                columns: [GridItem(.adaptive(minimum: 52), spacing: 4)],
+                columns: [GridItem(.adaptive(minimum: 52), spacing: 5)],
                 alignment: .leading,
                 spacing: 6
             ) {
@@ -27,34 +27,38 @@ public struct MiddleHighlightAddressView: View {
                     Text(chunk.text)
                         .font(.system(.callout, design: .monospaced))
                         .fontWeight(chunk.isMiddleHighlighted && emphasizeMiddle ? .bold : .regular)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 3)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 4)
                         .background(
-                            RoundedRectangle(cornerRadius: 5)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .fill(
                                     chunk.isMiddleHighlighted && emphasizeMiddle
-                                        ? Color.orange.opacity(0.28)
-                                        : Color.secondary.opacity(0.10)
+                                        ? PostkeyTheme.amber.opacity(0.28)
+                                        : PostkeyTheme.surfaceElevated
                                 )
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: 5)
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
                                 .strokeBorder(
                                     chunk.isMiddleHighlighted && emphasizeMiddle
-                                        ? Color.orange
-                                        : Color.clear,
+                                        ? PostkeyTheme.amber
+                                        : PostkeyTheme.border.opacity(0.7),
                                     lineWidth: 1
                                 )
                         )
-                        .foregroundStyle(chunk.isPrefix ? .secondary : .primary)
+                        .foregroundStyle(
+                            chunk.isPrefix
+                                ? PostkeyTheme.textMuted
+                                : (chunk.isMiddleHighlighted && emphasizeMiddle ? PostkeyTheme.amber : PostkeyTheme.textPrimary)
+                        )
                 }
             }
             .accessibilityLabel(AddressFormatting.accessibleMiddleHighlightDescription(address))
 
             if emphasizeMiddle {
-                Label("Verify the highlighted MIDDLE characters — poisoners spoof only start & end.", systemImage: "eye.trianglebadge.exclamationmark")
+                Label("Check the highlighted MIDDLE characters — scammers fake only the start and end.", systemImage: "eye.trianglebadge.exclamationmark")
                     .font(.caption2)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(PostkeyTheme.amber)
             }
         }
     }

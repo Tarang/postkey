@@ -1,16 +1,10 @@
 package io.postkey.android.ui.screens
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
@@ -28,6 +22,9 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.postkey.android.ui.components.AdaptivePageContainer
+import io.postkey.android.ui.components.PostkeyCard
+import io.postkey.android.ui.components.PostkeyTopBar
 import io.postkey.android.ui.state.PostkeyAppController
 import io.postkey.android.ui.state.PostkeyUiState
 import io.postkey.android.ui.theme.PostkeyColors
@@ -42,48 +39,36 @@ import kotlinx.coroutines.launch
 @Composable
 fun FreezeScreen(
     uiState: PostkeyUiState,
-    controller: PostkeyAppController
+    controller: PostkeyAppController,
+    onBack: () -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var freezeReason by remember { mutableStateOf("Suspicious agent activity") }
+    var freezeReason by remember { mutableStateOf("Suspicious activity") }
     var agentIdToMute by remember { mutableStateOf("") }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    AdaptivePageContainer(
+        topBar = {
+            PostkeyTopBar(
+                title = "Freeze Wallet",
+                subtitle = "Works instantly even offline",
+                onBack = onBack
+            )
+        }
     ) {
         Text(
-            text = "Offline Panic Freeze & Agent Mute",
-            color = PostkeyColors.TextPrimary,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            text = "Layer 1 locks all signing on this phone 100% offline immediately. Layer 2 synchronously freezes the Worker Coordinator via device-auth without unlocking spending keys.",
+            text = "Freezing immediately blocks all approvals on this phone even without internet, and notifies your server to pause incoming requests — without unlocking your wallet key.",
             color = PostkeyColors.TextSecondary,
-            fontSize = 12.sp
+            fontSize = 13.sp,
+            lineHeight = 19.sp
         )
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(
-                    if (uiState.isLocallyFrozen) PostkeyColors.DangerRedContainer else PostkeyColors.SurfaceElevated,
-                    RoundedCornerShape(12.dp)
-                )
-                .border(
-                    2.dp,
-                    if (uiState.isLocallyFrozen) PostkeyColors.DangerRed else PostkeyColors.Border,
-                    RoundedCornerShape(12.dp)
-                )
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        PostkeyCard(
+            containerColor = if (uiState.isLocallyFrozen) PostkeyColors.DangerRedContainer else PostkeyColors.SurfaceElevated,
+            borderColor = if (uiState.isLocallyFrozen) PostkeyColors.DangerRed else PostkeyColors.Border,
+            borderWidthDp = if (uiState.isLocallyFrozen) 2 else 1
         ) {
             Text(
-                text = if (uiState.isLocallyFrozen) "STATUS: POCKET FROZEN" else "STATUS: ACTIVE",
+                text = if (uiState.isLocallyFrozen) "WALLET FROZEN" else "WALLET ACTIVE",
                 color = if (uiState.isLocallyFrozen) PostkeyColors.DangerRed else PostkeyColors.HardwareGreen,
                 fontWeight = FontWeight.ExtraBold,
                 fontSize = 15.sp
@@ -92,55 +77,58 @@ fun FreezeScreen(
                 OutlinedTextField(
                     value = freezeReason,
                     onValueChange = { freezeReason = it },
-                    label = { Text("Freeze Reason (logged locally)") },
+                    label = { Text("Reason (optional)") },
+                    singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Button(
                     onClick = { scope.launch { controller.engagePanicFreeze(freezeReason) } },
                     colors = ButtonDefaults.buttonColors(containerColor = PostkeyColors.DangerRed),
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
                 ) {
-                    Text("ENGAGE OFFLINE PANIC FREEZE")
+                    Text("Freeze Wallet Now", fontWeight = FontWeight.Bold)
                 }
             } else {
                 Text(
-                    text = "Reason: ${uiState.freezeReason ?: "Manual Panic Freeze"}",
+                    text = "Reason: ${uiState.freezeReason ?: "Manual Freeze"}",
                     color = PostkeyColors.TextPrimary,
-                    fontSize = 12.sp
+                    fontSize = 13.sp
                 )
                 OutlinedButton(
                     onClick = { scope.launch { controller.liftPanicFreeze() } },
-                    modifier = Modifier.fillMaxWidth()
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
                 ) {
-                    Text("Lift Panic Freeze")
+                    Text("Unfreeze Wallet")
                 }
             }
         }
 
         // Layer 3: Explicit Residual Risk Warning for already-broadcast pending transactions
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(PostkeyColors.WarningAmberContainer, RoundedCornerShape(12.dp))
-                .border(1.dp, PostkeyColors.WarningAmber, RoundedCornerShape(12.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        PostkeyCard(
+            containerColor = PostkeyColors.WarningAmberContainer,
+            borderColor = PostkeyColors.WarningAmber
         ) {
             Text(
-                text = "Layer 3 — Residual Risk Warning (In-Flight Broadcasts)",
+                text = "In-Flight Transactions Warning",
                 color = PostkeyColors.WarningAmber,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp
             )
             if (uiState.residualPendingTxs.isEmpty()) {
                 Text(
-                    text = "No unconfirmed locally-broadcast transactions in flight.",
+                    text = "No unconfirmed transactions are currently in flight.",
                     color = PostkeyColors.TextPrimary,
                     fontSize = 12.sp
                 )
             } else {
                 Text(
-                    text = "Transactions already broadcast to mempool CANNOT be recalled by Panic Freeze without on-chain nonce replacement:",
+                    text = "Transactions already broadcast to the network cannot be recalled by freezing without an on-chain replacement:",
                     color = PostkeyColors.TextPrimary,
                     fontSize = 12.sp
                 )
@@ -156,19 +144,18 @@ fun FreezeScreen(
         }
 
         // Per-Agent Local Mute
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(PostkeyColors.Surface, RoundedCornerShape(12.dp))
-                .border(1.dp, PostkeyColors.Border, RoundedCornerShape(12.dp))
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text("Per-Agent Offline Mute", color = PostkeyColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+        PostkeyCard {
+            Text(
+                "Pause Individual AI Agent",
+                color = PostkeyColors.TextPrimary,
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp
+            )
             OutlinedTextField(
                 value = agentIdToMute,
                 onValueChange = { agentIdToMute = it },
-                label = { Text("Agent Client ID to Mute") },
+                label = { Text("Agent ID to pause") },
+                singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
             Button(
@@ -178,13 +165,14 @@ fun FreezeScreen(
                     scope.launch { controller.toggleAgentMute(target, muted = true) }
                 },
                 enabled = agentIdToMute.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Mute Agent Offline")
+                Text("Pause Agent Offline")
             }
 
             if (uiState.mutedAgentIds.isEmpty()) {
-                Text("No muted agents.", color = PostkeyColors.TextMuted, fontSize = 12.sp)
+                Text("No paused agents.", color = PostkeyColors.TextMuted, fontSize = 12.sp)
             } else {
                 uiState.mutedAgentIds.sorted().forEach { id ->
                     Row(
@@ -194,7 +182,7 @@ fun FreezeScreen(
                     ) {
                         Text(id, color = PostkeyColors.TextPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                         OutlinedButton(onClick = { scope.launch { controller.toggleAgentMute(id, muted = false) } }) {
-                            Text("Unmute")
+                            Text("Unpause")
                         }
                     }
                 }
