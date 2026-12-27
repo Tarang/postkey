@@ -107,11 +107,16 @@ public struct PairingScannerView: View {
                 }
                 .buttonStyle(PostkeyPressStyle())
                 .accessibilityHint("Postkey reads the code on this device.")
-                Divider().padding(.top, 6)
-                Label("You’ll review access before connecting.", systemImage: "hand.raised")
-                    .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
             }
             .disabled(viewModel.isBusy || screenshot != nil)
+            PostkeyCard(padding: 16) {
+                if let address = viewModel.walletAddress {
+                    AppWalletAddress(address: address)
+                }
+                Label("You’ll review access before connecting.", systemImage: "hand.raised")
+                    .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .task(id: screenshot) {
             guard let item = screenshot else { return }
@@ -174,13 +179,16 @@ public struct PairingScannerView: View {
         AdaptiveColumns {
             PostkeyHeading("Link this iPhone", subtitle: "Check that the address and fingerprint match the original setup details.")
             PostkeyCard {
-                Text("Address").font(.headline)
+                Text("Service address").font(.headline)
                 Text(verbatim: qr.workerUrl).font(.subheadline.monospaced())
                 Divider()
                 Text("Fingerprint").font(.headline)
                 Text(verbatim: qr.workerPubFingerprint).font(.subheadline.monospaced())
             }
         } detail: {
+            if let address = viewModel.walletAddress {
+                AppWalletAddress(address: address)
+            }
             Text("Linking this iPhone doesn’t give any app access.")
                 .foregroundStyle(PostkeyTheme.textSecondary)
             actions(expires: expires, firstLink: true, title: "Details match, link iPhone")
@@ -252,10 +260,12 @@ public struct PairingScannerView: View {
             }
         } detail: {
             VStack(alignment: .leading, spacing: 14) {
-                Text("In Apps, you can check permissions or disconnect an app at any time.")
-                    .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
-                if let address = viewModel.walletAddress {
-                    AppWalletAddress(address: address)
+                PostkeyCard(padding: 16) {
+                    if let address = viewModel.walletAddress {
+                        AppWalletAddress(address: address)
+                    }
+                    Text("In Apps, you can check permissions or disconnect an app at any time.")
+                        .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
                 }
                 PostkeyPrimaryButton("Go to Apps", icon: "arrow.right") {
                     dismiss()
@@ -283,19 +293,34 @@ struct RequestExpiryLabel: View {
 
 struct AppWalletAddress: View {
     let address: String
+    @Environment(\.ledgerProfile) private var profile
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         DisclosureGroup {
             MiddleHighlightAddressView(address: address, emphasizeMiddle: false).padding(.top, 6)
         } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Postkey wallet").font(.subheadline.weight(.medium))
-                Text(verbatim: PostkeyAddressPill(address).compactAddress)
-                    .font(.subheadline.monospaced()).foregroundStyle(PostkeyTheme.textSecondary)
-                    .environment(\.layoutDirection, .leftToRight)
+            HStack(spacing: 12) {
+                if !typeSize.isAccessibilitySize {
+                    Image(systemName: "wallet.pass.fill")
+                        .font(.body.weight(.medium)).foregroundStyle(PostkeyTheme.accent)
+                        .frame(width: 38, height: 38)
+                        .background(PostkeyTheme.accent.opacity(0.1), in: Circle())
+                        .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: profile?.activeName ?? "Postkey wallet")
+                        .font(.headline).foregroundStyle(PostkeyTheme.textPrimary)
+                    Text(verbatim: PostkeyAddressPill(address).compactAddress)
+                        .font(.subheadline.monospaced()).foregroundStyle(PostkeyTheme.textSecondary)
+                        .environment(\.layoutDirection, .leftToRight)
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minHeight: 44)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .accessibilityHint("Show or hide the full wallet address.")
         .privacySensitive()
     }
 }

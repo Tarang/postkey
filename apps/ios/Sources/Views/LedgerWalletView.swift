@@ -54,7 +54,7 @@ struct LedgerWalletView: View {
                 }
             }
             if !active {
-                PostkeySecondaryButton("Back to original profile", icon: "arrow.backward") { profile?.switchToPrimary() }
+                PostkeySecondaryButton("Back to wallets", icon: "arrow.backward") { profile?.returnToPrevious() }
             }
         }
         .navigationTitle("Ledger wallet")

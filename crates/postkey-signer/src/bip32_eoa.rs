@@ -1,5 +1,5 @@
-//! Stage 1 Standard Pocket (`secp256k1`): BIP-39 24-word mnemonic, BIP-32/BIP-44
-//! (`m/44'/60'/0'/0/0`) derivation, EIP-1559 signing, and EIP-191 pairing PoP.
+//! Standard Pocket (`secp256k1`): BIP-39 mnemonic, BIP-32/BIP-44
+//! (`m/44'/60'/0'/0/index`) derivation, EIP-1559 signing, and EIP-191 pairing PoP.
 //!
 //! All secret material is zeroized on drop and NEVER exposed across FFI.
 
@@ -69,6 +69,26 @@ impl EoaSpendingKey {
         let mut key = Self::from_secret_bytes(*derived)?;
         key.mnemonic_entropy = mnemonic_entropy;
         Ok(key)
+    }
+
+    /// Import one externally managed EVM account at m/44'/60'/0'/0/index.
+    /// Keep only the selected account key so neither a Postkey backup nor the
+    /// sealed device vault contains the original wallet's recovery words.
+    pub fn import_evm_account(phrase: &str, account_index: u32) -> Result<Self, SignerError> {
+        if account_index >= 0x8000_0000 {
+            return Err(SignerError::KeyDerivation("invalid account index".into()));
+        }
+        if !matches!(phrase.split_whitespace().count(), 12 | 24) {
+            return Err(SignerError::Mnemonic("expected 12 or 24 words".into()));
+        }
+        // bip39's zeroize feature clears the parsed words when dropped.
+        let mnemonic = Mnemonic::parse_in_normalized(Language::English, phrase)
+            .map_err(|_| SignerError::Mnemonic("invalid recovery phrase".into()))?;
+        let seed = Zeroizing::new(mnemonic.to_seed_normalized(""));
+        let mut path = ETH_BIP44_PATH;
+        path[4] = account_index;
+        let derived = derive_bip32_secp256k1(seed.as_ref(), &path)?;
+        Self::from_secret_bytes(*derived)
     }
 
     /// Construct directly from 32-byte `secp256k1` scalar (crate-internal / recovery / keystore unseal).

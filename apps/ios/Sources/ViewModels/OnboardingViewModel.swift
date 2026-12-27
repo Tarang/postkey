@@ -35,7 +35,7 @@ enum BackupInput {
               json["kdf"] as? String == "argon2id",
               let ciphertext = (json["ciphertext_b64u"] ?? json["ciphertext"]) as? String,
               !ciphertext.isEmpty else {
-            return "Choose a Postkey backup file or its encrypted text. Postkey can’t import recovery words from another wallet."
+            return "Choose a Postkey backup file or its encrypted text. For recovery words, use Import recovery phrase in wallet setup."
         }
         return nil
     }
@@ -61,7 +61,7 @@ public final class OnboardingViewModel {
     public var errorMessage: String?
     public var isBusy: Bool = false
 
-    private let container: AppContainer
+    let container: AppContainer
 
     public init(container: AppContainer) {
         self.container = container

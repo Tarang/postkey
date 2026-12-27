@@ -494,39 +494,80 @@ struct PostkeyWordmark: View {
     }
 }
 
-// Keep both panes mounted through width changes. A horizontal fold needs separate
-// scroll areas so the top and bottom never put controls across the division.
+/// Widths are local to the navigation destination, after the system tab
+/// strip and safe areas. A physical division takes precedence over centering.
+struct PostkeyPanes {
+    let horizontal: Bool
+    let stacked: Bool
+    let gap: CGFloat
+    let primaryWidth: CGFloat
+    let detailWidth: CGFloat
+    let primaryHeight: CGFloat?
+    let detailHeight: CGFloat?
+    var divided: Bool { horizontal || stacked }
+
+    init(size: CGSize, division: CGRect?, regular: Bool, accessibility: Bool) {
+        let w = max(0, size.width)
+        let h = max(0, size.height)
+        let local = division?.intersection(CGRect(origin: .zero, size: size))
+        let hinge = local.flatMap { $0.isNull ? nil : $0 }
+        stacked = hinge.map { $0.width > $0.height } ?? false
+        horizontal = !stacked && (hinge != nil || (regular && w >= 620 && !accessibility))
+        let edge: CGFloat = w < 360 ? 14 : horizontal && w >= 755 ? 26 : 20
+        if horizontal {
+            let margin = max(edge, (w - 1100) / 2)
+            let center = hinge?.midX ?? w / 2
+            gap = (hinge?.width ?? 0) + (w >= 755 ? 44 : 28)
+            primaryWidth = max(0, center - margin - gap / 2)
+            detailWidth = max(0, w - center - margin - gap / 2)
+            primaryHeight = h
+            detailHeight = h
+        } else {
+            primaryWidth = min(540, max(0, w - 2 * edge))
+            detailWidth = primaryWidth
+            if let hinge, stacked {
+                gap = hinge.height + 20
+                primaryHeight = max(0, hinge.minY - 10)
+                detailHeight = max(0, h - hinge.maxY - 10)
+            } else {
+                gap = 18
+                primaryHeight = nil
+                detailHeight = nil
+            }
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var postkeyWide = false
+}
+
 struct AdaptiveColumns<Primary: View, Detail: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var widthClass
     @ViewBuilder var primary: () -> Primary
     @ViewBuilder var detail: () -> Detail
 
     var body: some View {
         GeometryReader { proxy in
-            let split = proxy.postkeyDivision
-            let stacked = split.map { $0.width > $0.height } ?? false
-            let horizontal = !stacked && (split != nil || (proxy.size.width >= 600 && !typeSize.isAccessibilitySize))
-            let spacing: CGFloat = horizontal ? max(20, (split?.width ?? 0) + 24) : (stacked ? (split?.height ?? 0) + 18 : 18)
-            let layout = horizontal
-                ? AnyLayout(HStackLayout(alignment: .top, spacing: spacing))
-                : AnyLayout(VStackLayout(alignment: .leading, spacing: spacing))
-            let inset: CGFloat = proxy.size.width < 360 ? 14 : 20
-            let width = min(1080, proxy.size.width - 2 * inset)
-            let pane = horizontal ? max(0, (width - spacing) / 2) : min(540, max(0, width))
-            // A side tab bar or camera can leave a different amount of space
-            // on each side. Use the division in local coordinates, not screen center.
-            let offset = horizontal ? (split?.midX ?? proxy.size.width / 2) - proxy.size.width / 2 : 0
-
+            let panes = PostkeyPanes(size: proxy.size, division: proxy.postkeyDivision,
+                                     regular: widthClass == .regular, accessibility: typeSize.isAccessibilitySize)
+            let layout = panes.horizontal
+                ? AnyLayout(HStackLayout(alignment: .top, spacing: panes.gap))
+                : AnyLayout(VStackLayout(alignment: .center, spacing: panes.gap))
+            // Keep the same views mounted across a resize so an in-progress
+            // review, address comparison or balance read doesn't disappear.
             ScrollView {
                 layout {
-                    column(height: stacked ? (split?.minY ?? 0) - 9 : nil) { primary() }
-                        .frame(width: max(0, pane + offset))
-                    column(height: stacked ? proxy.size.height - (split?.maxY ?? 0) - 9 : nil) { detail() }
-                        .frame(width: max(0, pane - offset))
+                    WalletPane(height: panes.primaryHeight, wide: panes.horizontal, content: primary)
+                        .frame(width: panes.primaryWidth)
+                    WalletPane(height: panes.detailHeight, wide: panes.horizontal, content: detail)
+                        .frame(width: panes.detailWidth)
                 }
-                .environment(\.compactArtwork, !horizontal && proxy.size.height < 725)
-                .padding(.top, stacked ? 0 : 14)
-                .padding(.bottom, stacked ? 0 : 32)
+                .environment(\.postkeyWide, panes.horizontal)
+                .environment(\.compactArtwork, !panes.horizontal && proxy.size.height < 725)
+                .padding(.top, panes.divided ? 0 : 14)
+                .padding(.bottom, panes.divided ? 0 : 32)
                 .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
@@ -535,16 +576,27 @@ struct AdaptiveColumns<Primary: View, Detail: View>: View {
         .background(PostkeyTheme.canvas.ignoresSafeArea())
     }
 
-    @ViewBuilder private func column<V: View>(height: CGFloat?, @ViewBuilder content: () -> V) -> some View {
-        let body = VStack(alignment: .leading, spacing: 18, content: content)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        if let height {
-            ScrollView { body.padding(.vertical, 8) }.frame(height: max(0, height))
-        } else {
-            body
-        }
-    }
+}
 
+private struct WalletPane<Content: View>: View {
+    let height: CGFloat?
+    let wide: Bool
+    @ViewBuilder var content: () -> Content
+    @State private var naturalHeight: CGFloat = 1
+
+    var body: some View {
+        // On the cover, fit each pane to all its contents. The surrounding
+        // page owns scrolling. The open display gives each pane a viewport.
+        ScrollView {
+            VStack(alignment: .leading, spacing: wide ? 20 : 18, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, wide ? 22 : height == nil ? 0 : 8)
+                .padding(.bottom, wide ? 26 : height == nil ? 0 : 8)
+                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: { naturalHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: height ?? naturalHeight)
+    }
 }
 
 extension GeometryProxy {

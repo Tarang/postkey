@@ -2,7 +2,7 @@
 
 > **Ledger-controlled v2 wallets** — Start with [Ledger controls](../ledger/README.md) for freeze and recovery. The smart-account instructions below describe the original v1 contract. A v2 owner change clears phone spending permission.
 
-Both Postkey Pocket modes are engineered so you can **independently recover 100% of your funds** even if both your phone AND your self-hosted Cloudflare Worker are permanently lost, destroyed, or offline.
+Recovery depends on keeping the right backup for each wallet. On iPhone, switching or archiving a wallet leaves its keys on the same device. Neither action creates a backup. See [Add or switch a wallet](IPHONE.md#add-or-switch-a-wallet-in-build-7).
 
 > [!IMPORTANT]
 > **Always fund Postkey ONLY as an Agent Pocket.** Keep your main crypto vault outside Postkey on an external cold wallet (e.g., Ledger Stax), and **always verify your recovery kit before funding** a new pocket.
@@ -12,6 +12,10 @@ Both Postkey Pocket modes are engineered so you can **independently recover 100%
 ## Mode 1: Standard Pocket (Option B — `secp256k1` EOA)
 
 Standard Pocket uses a standard BIP-39 / BIP-44 (`m/44'/60'/0'/0/0`) EVM account wrapped locally by iOS Secure Enclave / Android StrongBox and backed up via an offline **Argon2id Recovery Kit** (`postkey-recovery/v1`).
+
+### Imported accounts on iPhone
+
+For accounts imported using recovery words, the selected address follows `m/44'/60'/0'/0/index`. Account 1 corresponds to index 0. Only that account key is backed up by Postkey. Keep the original recovery words separately for the other accounts and record which account you selected. When recovering, compare the full public address before enabling the account. Restore a different address through **Add wallet**. A matching backup can refresh the current wallet without losing its app connections.
 
 ### Recovery Kit Format (`postkey-recovery/v1`)
 - **KDF:** Argon2id (`m = 65536 KiB / 64 MiB`, `t = 3`, `p = 4`), 32-byte random salt.

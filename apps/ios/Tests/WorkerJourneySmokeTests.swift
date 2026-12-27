@@ -44,16 +44,49 @@ final class WorkerJourneySmokeTests: XCTestCase {
 
         // Each scan starts a fresh browser request. The second must reuse the
         // already linked wallet without running device registration again.
-        try await connect(origin: origin, session: session, container: container, first: true)
+        try await connect(origin: origin, session: session, container: container, expectedGrants: 1)
         let worker = try XCTUnwrap(container.policyStore.pairedWorker)
         XCTAssertEqual(spending.unwrapCount, 1)
-        try await connect(origin: origin, session: session, container: container, first: false)
+        try await connect(origin: origin, session: session, container: container, expectedGrants: 2)
         XCTAssertEqual(container.policyStore.pairedWorker, worker)
         XCTAssertEqual(spending.unwrapCount, 1, "Only the initial link should unlock the spending key.")
         XCTAssertEqual(spending.signCount, 0)
+
+        // A second wallet must get its own route and app grant. Switching
+        // back must not re-register or point the original session elsewhere.
+        let keyStore = SpySpendingKeyStore()
+        let secondCore = try UniFFIPostkeyCoreBridge()
+        let profiles = LedgerProfile(primary: container, policyURL: root.appending(path: "ledger/policy.json"),
+            storageDirectory: root.appending(path: "profiles"),
+            makeStandard: { _, policy in
+                AppContainer(coreBridge: secondCore, spendingStore: keyStore, deviceKeyStore: InMemoryDeviceKeyStore(),
+                             policyStore: policy, nonceTracker: NonceTrackerStore(storageURL: root.appending(path: "nonce2")),
+                             urlSession: session)
+            })
+        XCTAssertTrue(profiles.addStandard(name: "Second account"))
+        let second = profiles.container
+        XCTAssertNil(second.policyStore.pairedWorker)
+        // Public BIP-39 test vector, second EVM account, no live wallet.
+        let imported = try AccountImport.preview(core: secondCore, words: String(repeating: "abandon ", count: 23) + "art", account: 2)
+        XCTAssertEqual(imported.address.lowercased(), "0xf785bd075874b8423d3583728a981399f31e95aa")
+        XCTAssertNil(second.policyStore.pocketConfig)
+        try await imported.save(into: second)
+        try await connect(origin: origin, session: session, container: second, expectedGrants: 1)
+        let other = try XCTUnwrap(second.policyStore.pairedWorker)
+        XCTAssertNotEqual(other.walletRoute, worker.walletRoute)
+        XCTAssertNotEqual(other.deviceId, worker.deviceId)
+        XCTAssertTrue(profiles.switchToPrimary())
+        XCTAssertTrue(profiles.container === container)
+        XCTAssertEqual(container.policyStore.pairedWorker, worker)
+        try await connect(origin: origin, session: session, container: container, expectedGrants: 3)
+        XCTAssertEqual(keyStore.unwrapCount, 1)
+        XCTAssertEqual(keyStore.signCount, 0)
+        XCTAssertEqual(spending.unwrapCount, 1)
+        XCTAssertEqual(spending.signCount, 0)
     }
 
-    private func connect(origin: URL, session: URLSession, container: AppContainer, first: Bool) async throws {
+    private func connect(origin: URL, session: URLSession, container: AppContainer, expectedGrants: Int) async throws {
+        let first = expectedGrants == 1
         func send(_ request: URLRequest, expected: Int = 200) async throws -> [String: Any] {
             var request = request
             request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -162,7 +195,7 @@ final class WorkerJourneySmokeTests: XCTestCase {
         XCTAssertNil(apps.errorMessage)
         XCTAssertEqual(apps.activeConnectedAgents.first?.effectiveClientId, clientID)
         XCTAssertEqual(apps.activeConnectedAgents.first?.label, "Grok Bot (Cursor)")
-        XCTAssertEqual(apps.activeConnectedAgents.count, first ? 1 : 2)
+        XCTAssertEqual(apps.activeConnectedAgents.count, expectedGrants)
     }
 }
 

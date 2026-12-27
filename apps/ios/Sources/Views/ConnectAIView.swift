@@ -6,9 +6,11 @@ public struct ConnectAIView: View {
     public let container: AppContainer
 
     @State private var scanning = false
+    @State private var changingWallet = false
     @State private var revoke: ScopedBearerTokenInfo?
     @Environment(\.scenePhase) private var phase
     @Environment(\.postkeyTab) private var tab
+    @Environment(\.ledgerProfile) private var profile
 
     private var showingApps: Bool {
         phase == .active && tab.wrappedValue == .connectAI && !scanning && viewModel.isServerPaired
@@ -46,7 +48,7 @@ public struct ConnectAIView: View {
                     ConnectionGuide(link: viewModel.mcpServerURLString)
                 }
                 if viewModel.isServerPaired {
-                    NavigationLink { KeySetup(viewModel: viewModel) } label: {
+                    NavigationLink { KeySetup(viewModel: viewModel, walletAddress: walletAddress) } label: {
                         HStack {
                             Label("Advanced · API keys", systemImage: "key")
                             Spacer()
@@ -58,6 +60,17 @@ public struct ConnectAIView: View {
                 }
             }
             .navigationTitle("Apps")
+            .toolbar {
+                if profile != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button("Change wallet") { changingWallet = true }
+                            .font(.subheadline.weight(.semibold))
+                            .disabled(viewModel.isBusy || container.isProcessingApproval)
+                            .accessibilityHint("Existing connections stay with their original wallet.")
+                    }
+                }
+            }
+            .sheet(isPresented: $changingWallet) { WalletSwitcherView() }
             .navigationDestination(isPresented: $scanning) {
                 PairingScannerView(viewModel: PairingViewModel(container: container, consents: viewModel))
             }
@@ -112,6 +125,16 @@ public struct ConnectAIView: View {
                 ConnectionIllustration()
                 PostkeyHeading("Connect an app", subtitle: "Review what an app can do. You’ll still approve every payment.")
             }
+            if let walletAddress {
+                PostkeyCard(padding: 16) {
+                    AppWalletAddress(address: walletAddress)
+                    if profile != nil {
+                        Text("If you switch wallets, Grok Bot keeps using the original wallet until you reconnect in Grok.")
+                            .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
+                            .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             PostkeyPrimaryButton("Scan QR code", icon: "qrcode.viewfinder") { scanning = true }
                 .accessibilityHint("Scan the code in your browser or choose a screenshot.")
             if !viewModel.activeConnectedAgents.isEmpty {
@@ -163,9 +186,6 @@ public struct ConnectAIView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Connected apps").font(.title2.weight(.semibold)).tracking(-0.5)
                 .accessibilityAddTraits(.isHeader)
-            if let walletAddress {
-                AppWalletAddress(address: walletAddress)
-            }
             PostkeyCard(padding: 16) {
                 ForEach(tokens) { token in
                     if token.id != tokens.first?.id { Divider() }
@@ -318,6 +338,7 @@ private struct ConnectionIllustration: View {
 // Creating a bearer credential always requires an explicit action after reviewing scopes.
 private struct KeySetup: View {
     @Bindable var viewModel: OAuthConsentViewModel
+    let walletAddress: String?
     @State private var showKey = false
     @State private var copied: String?
     @Environment(\.dismiss) private var dismiss
@@ -330,6 +351,7 @@ private struct KeySetup: View {
             }
             if viewModel.newlyMintedSecretToken == nil {
                 PostkeyHeading("Create an API key", subtitle: "Only use a key for a tool that requires one. Anyone with the key gets the permissions you select.")
+                if let walletAddress { AppWalletAddress(address: walletAddress) }
                 PostkeyCard {
                     Menu("Start with a preset") {
                         ForEach(AgentPreset.allCases) { preset in

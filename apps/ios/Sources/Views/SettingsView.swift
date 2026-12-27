@@ -10,6 +10,7 @@ public struct SettingsView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
     @State private var isRegistering = false
+    @State private var showWallets = false
 
     public init(container: AppContainer, freezeVM: PanicFreezeViewModel? = nil, historyVM: HistoryRecoveryViewModel? = nil) {
         self.container = container
@@ -27,6 +28,7 @@ public struct SettingsView: View {
                 advancedSettings
             }
             .navigationTitle("Settings")
+            .sheet(isPresented: $showWallets) { WalletSwitcherView() }
             .task(id: scenePhase) {
                 if scenePhase == .active {
                     await container.pushManager.refreshAuthorizationStatus()
@@ -48,7 +50,7 @@ public struct SettingsView: View {
                         .background(PostkeyTheme.flame, in: Circle())
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(pocket.pocketMode == .standardEOA ? "My wallet" : "Smart wallet")
+                        Text(verbatim: profile?.activeName ?? (pocket.pocketMode == .standardEOA ? "My wallet" : "Smart wallet"))
                             .font(.title2.bold()).tracking(-0.45)
                         Text(verbatim: PostkeyAddressPill(pocket.pocketAddress).compactAddress)
                             .font(.subheadline.monospaced())
@@ -113,13 +115,14 @@ public struct SettingsView: View {
 
     @ViewBuilder private var connectionSettings: some View {
         section("Wallets") {
-            if let profile {
-                Button {
-                    if profile.isSecondary { profile.switchToPrimary() } else { profile.switchToLedger() }
-                } label: {
-                    row(profile.isSecondary ? "Open original profile" :
-                            (profile.hasLedger ? "Open Ledger wallet" : "Set up a Ledger wallet"),
-                        icon: "arrow.left.arrow.right", detail: "Separate balances and app connections")
+            Button { showWallets = true } label: {
+                row("Manage wallets", icon: "wallet.bifold", detail: "Add, switch or rename wallets")
+            }.buttonStyle(.plain).disabled(container.isProcessingApproval)
+            if let profile, !profile.isSecondary, LedgerDeployment.current != nil || profile.hasLedger {
+                separator
+                Button { profile.switchToLedger() } label: {
+                    row(profile.hasLedger ? "Open Ledger wallet" : "Set up a Ledger wallet",
+                        icon: "key", detail: "Separate balances and app connections")
                 }.buttonStyle(.plain).disabled(container.isProcessingApproval)
             }
         }

@@ -35,6 +35,7 @@ public struct PersistedLocalPolicyState: Codable, Sendable {
 public final class LocalPolicyStore {
     public private(set) var state: PersistedLocalPolicyState
     private let fileURL: URL
+    @ObservationIgnored var otherWalletName: ((String) -> String?)?
 
     public init(storageURL: URL? = nil) {
         if let storageURL {

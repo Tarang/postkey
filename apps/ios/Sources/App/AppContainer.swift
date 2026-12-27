@@ -27,6 +27,9 @@ public final class AppContainer {
     public private(set) var cachedDeviceHandle: OpaqueDeviceIdentityHandle?
     public var lastGlobalBannerError: String?
     public private(set) var isProcessingApproval = false
+    // A pending SwiftUI task can outlive its screen during a wallet switch.
+    // Never begin another approval or restart that wallet's inbox off screen.
+    var isSelectedWallet = true
     private var receiptTask: Task<Void, Never>?
 
     public init(
@@ -34,9 +37,11 @@ public final class AppContainer {
         spendingStore: SpendingKeyStoreProtocol? = nil,
         deviceKeyStore: DeviceKeyStoreProtocol? = nil,
         policyStore: LocalPolicyStore? = nil,
+        authLog: AuthorizationLogStore? = nil,
         nonceTracker: NonceTrackerStore? = nil,
         urlSession: URLSession? = nil,
-        ledgerProfile: Bool = false
+        ledgerProfile: Bool = false,
+        standardProfileID: UUID? = nil
     ) {
         let bridge: PostkeyCoreBridging
         if let injected = coreBridge {
@@ -51,18 +56,23 @@ public final class AppContainer {
             #endif
         }
         let hardenedSession = urlSession ?? WorkerAPIClient.makeHardenedNoRedirectSession()
-        let bioManager = BiometricRecoveryManager(ledgerProfile: ledgerProfile)
-        let policy = policyStore ?? LocalPolicyStore(storageURL: ledgerProfile ? LedgerProfile.storageURL("local-policy-state.json") : nil)
+        func profileURL(_ file: String) -> URL? {
+            if ledgerProfile { return LedgerProfile.storageURL(file) }
+            return standardProfileID.map { LedgerProfile.standardStorageURL($0, file) }
+        }
+        let bioManager = BiometricRecoveryManager(ledgerProfile: ledgerProfile, standardProfileID: standardProfileID)
+        let policy = policyStore ?? LocalPolicyStore(storageURL: profileURL("local-policy-state.json"))
         let spending = spendingStore ?? SecureEnclaveSpendingKeyStore(
-            ledgerProfile: ledgerProfile, standardVaultID: policy.pocketConfig?.standardVaultID
+            ledgerProfile: ledgerProfile, standardProfileID: standardProfileID,
+            standardVaultID: policy.pocketConfig?.standardVaultID
         ) { secErr in
             Task { @MainActor in
                 bioManager.handleSecurityError(secErr)
             }
         }
-        let deviceStore = deviceKeyStore ?? KeychainDeviceKeyStore(ledgerProfile: ledgerProfile)
-        let log = AuthorizationLogStore(coreBridge: bridge, storageURL: ledgerProfile ? LedgerProfile.storageURL("receipts.json") : nil)
-        let nonces = nonceTracker ?? NonceTrackerStore(storageURL: ledgerProfile ? LedgerProfile.storageURL("nonces.json") : nil)
+        let deviceStore = deviceKeyStore ?? KeychainDeviceKeyStore(ledgerProfile: ledgerProfile, standardProfileID: standardProfileID)
+        let log = authLog ?? AuthorizationLogStore(coreBridge: bridge, storageURL: profileURL("receipts.json"))
+        let nonces = nonceTracker ?? NonceTrackerStore(storageURL: profileURL("nonces.json"))
         let worker = WorkerAPIClient(session: hardenedSession, coreBridge: bridge)
         let broadcast = DirectBroadcastService(session: hardenedSession, workerClient: worker)
         let indieVerifier = IndependentVerifierService(session: hardenedSession)
@@ -89,7 +99,10 @@ public final class AppContainer {
         self.biometricRecovery = bioManager
         self.recoveryService = RecoveryKitService(coreBridge: bridge, spendingStore: spending)
 
-        self.cachedDeviceHandle = try? loadOrInitializeDeviceIdentity()
+        // An empty draft may be cancelled without leaving a device identity behind.
+        if standardProfileID == nil || policy.pocketConfig != nil {
+            self.cachedDeviceHandle = try? loadOrInitializeDeviceIdentity()
+        }
         push.onNotificationTappedRefreshInbox = { [weak self] in
             Task { @MainActor in
                 await self?.refreshInboxNow()
@@ -164,6 +177,7 @@ public final class AppContainer {
     }
 
     public func startLiveServices() {
+        guard isSelectedWallet else { return }
         receiptTask?.cancel()
         receiptTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -195,7 +209,7 @@ public final class AppContainer {
     }
 
     public func refreshInboxNow() async {
-        guard let handle = try? loadOrInitializeDeviceIdentity() else { return }
+        guard isSelectedWallet, let handle = try? loadOrInitializeDeviceIdentity() else { return }
         await inboxService.refreshNow(deviceHandle: handle)
     }
 
@@ -208,6 +222,7 @@ public final class AppContainer {
     /// 4. Broadcasts DIRECTLY from phone to EVM RPC / ERC-4337 Bundler (never handing raw signed tx to Worker!).
     /// 5. Records outbound recipient, cumulative spend, nonce, and hash-chained local auth log.
     public func approveAndBroadcast(_ originalModel: ClearSigningDisplayModel) async throws -> ApprovalExecutionResult {
+        guard isSelectedWallet else { throw DirectBroadcastError.requestChanged }
         guard let pocket = policyStore.pocketConfig else {
             throw SecurityError.spendingKeyNotInitialized
         }

@@ -8,7 +8,7 @@ AI agents propose bounded actions (`transfer` or `swap`); a separately funded **
 
 ## Get started on iPhone
 
-Open [the iPhone guide](docs/IPHONE.md) to connect Grok Bot, compare a Polygon address, set spending limits, and check a pending payment. The iPhone uses a Cloudflare Worker. You do not need a Mac app.
+Open [the iPhone guide](docs/IPHONE.md) to switch wallets, import a Phantom account, connect Grok Bot, compare Polygon balances and manage payments. An imported account gives this iPhone signing access to that account. For balance checks alone, use a public address. The iPhone uses a Cloudflare Worker. You do not need a Mac app.
 
 **Ledger-controlled wallets** use separate v2 contracts. The recovery account creates a new wallet and sets the USDC amount per payment, the rolling 24-hour total and an expiry of up to 30 days. The phone signs individual payments. This feature requires a configured deployment. Existing wallets keep their addresses and permissions.
 

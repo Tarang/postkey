@@ -46,8 +46,8 @@ public final class KeychainDeviceKeyStore: DeviceKeyStoreProtocol, Sendable {
     public let kemStorageAttributes: KeychainStorageAttributes = .policy(for: .deviceKem)
     public let authStorageAttributes: KeychainStorageAttributes = .policy(for: .deviceAuth)
 
-    public init(ledgerProfile: Bool = false) {
-        service = ledgerProfile ? "org.postkey.wallet.device-identity.ledger.v2" : "org.postkey.wallet.device-identity"
+    public init(ledgerProfile: Bool = false, standardProfileID: UUID? = nil) {
+        service = "org.postkey.wallet.device-identity" + LedgerProfile.keySuffix(ledgerProfile, standardProfileID)
     }
 
     public func loadOrCreateDeviceWrappingKey32() throws -> Data {

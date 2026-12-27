@@ -6,21 +6,32 @@ struct WalletAssetsView: View {
     let pocket: PocketConfiguration
     let preferences: RpcPreferences
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.ledgerProfile) private var profiles
     @State private var selection: UInt64?
     @State private var balances: [NetworkBalance] = []
+    @State private var rates: PortfolioRates = .unavailable
     @State private var checkedAt: Date?
     @State private var lookup: UUID?
     @State private var saved: PolygonWatch?
     @State private var watchError: String?
+    @State private var networkError: String?
     @State private var confirmRemoval = false
     private let watchStore = PolygonWatchStore()
     private var ledger: SupportedChain? { pocket.ledgerChainID.flatMap(SupportedChain.byChainId) }
+    private var summary: PortfolioEstimate { rates.estimate(for: balances) }
+    private var showComparisonFirst: Bool { lookup == nil && summary.isZero }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text("Wallet balances").font(.title2.weight(.bold)).tracking(-0.6)
-                    .accessibilityAddTraits(.isHeader)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Wallet balances").font(.title2.weight(.bold)).tracking(-0.6)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(verbatim: (profiles?.activeName ?? "Postkey") + " · " + PostkeyAddressPill(pocket.pocketAddress).compactAddress)
+                        .lineLimit(1).truncationMode(.middle)
+                        .font(.caption.monospaced()).foregroundStyle(PostkeyTheme.textSecondary)
+                        .accessibilityLabel("Postkey wallet \(pocket.pocketAddress)").privacySensitive()
+                }
                 Spacer()
                 if checkedAt != nil {
                     Button { check() } label: {
@@ -28,7 +39,9 @@ struct WalletAssetsView: View {
                     }.accessibilityLabel("Refresh Postkey balances").disabled(lookup != nil)
                 }
             }
-            if lookup != nil {
+            if let networkError {
+                PostkeyBanner(.warning, title: networkError)
+            } else if lookup != nil {
                 ProgressView(ledger == nil ? "Checking four networks…" : "Checking this wallet…")
                     .frame(maxWidth: .infinity, minHeight: 126)
             } else if balances.isEmpty {
@@ -48,18 +61,7 @@ struct WalletAssetsView: View {
             if let saved {
                 watchedAddress(saved)
             }
-            NavigationLink {
-                PolygonAddressView(current: pocket.pocketAddress, preferences: preferences, saved: $saved)
-            } label: {
-                HStack(spacing: 8) {
-                    NetworkSymbol(chain: 137, diameter: 28)
-                    Text(saved == nil ? "Check a Polygon address" : "Check another address")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.bold()).foregroundStyle(PostkeyTheme.textMuted)
-                }.frame(minHeight: 44).contentShape(Rectangle())
-            }.buttonStyle(PostkeyPressStyle())
+            if !showComparisonFirst { comparisonLink }
         }
         .padding(.top, 5)
         .onAppear(perform: loadWatch)
@@ -71,18 +73,23 @@ struct WalletAssetsView: View {
         }
         .task(id: lookup) {
             guard let id = lookup else { return }
-            let values: [NetworkBalance]
-            let service = WalletBalanceService()
-            if let ledger {
-                values = [await service.ledgerBalances(for: pocket.pocketAddress, chain: ledger, preferences: preferences)]
-            } else if pocket.ledgerChainID == nil {
-                values = await service.balances(for: pocket.pocketAddress, preferences: preferences)
-            } else {
+            guard pocket.ledgerChainID == nil || ledger != nil else {
+                networkError = "This version doesn’t support the wallet network."
                 lookup = nil
-                watchError = "This version doesn’t support the wallet network."
                 return
             }
+            let values: [NetworkBalance]
+            let service = WalletBalanceService()
+            let testnet = ledger?.isTestnet == true
+            async let prices = PortfolioValuationService().rates(isTestnet: testnet)
+            if let ledger {
+                values = [await service.ledgerBalances(for: pocket.pocketAddress, chain: ledger, preferences: preferences)]
+            } else {
+                values = await service.balances(for: pocket.pocketAddress, preferences: preferences)
+            }
+            let snapshot = await prices
             guard !Task.isCancelled, id == lookup else { return }
+            rates = snapshot
             balances = values
             if checkedAt == nil {
                 selection = ledger?.id ?? values.first(where: { $0.hasFunds })?.id ??
@@ -95,6 +102,8 @@ struct WalletAssetsView: View {
             lookup = nil
             checkedAt = nil
             balances.removeAll()
+            rates = .unavailable
+            networkError = nil
         }
         .onDisappear {
             // Prevent a navigation round trip from issuing another RPC request.
@@ -104,6 +113,21 @@ struct WalletAssetsView: View {
 
     private func check() {
         lookup = UUID()
+    }
+
+    private var comparisonLink: some View {
+        NavigationLink {
+            PolygonAddressView(current: pocket.pocketAddress, preferences: preferences, saved: $saved)
+        } label: {
+            HStack(spacing: 8) {
+                NetworkSymbol(chain: 137, diameter: 28)
+                Text(saved == nil || showComparisonFirst ? "Check a Polygon address" : "Check another address")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.footnote.bold()).foregroundStyle(PostkeyTheme.textMuted)
+            }.frame(minHeight: 44).contentShape(Rectangle())
+        }.buttonStyle(PostkeyPressStyle())
     }
 
     private func loadWatch() {
@@ -147,7 +171,7 @@ struct WalletAssetsView: View {
             } label: {
                 PostkeyAddressPill(watch.address).frame(minHeight: 44).privacySensitive()
             }.accessibilityHint("Show the full saved address.")
-            Text("Saved on this iPhone. Connected apps like Grok Bot use your Postkey wallet.")
+            Text("View only on this iPhone. Grok Bot still checks the address you connected.")
                 .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
             PolygonReadout(address: watch.address, preferences: preferences)
                 .id(watch.address)
@@ -162,7 +186,7 @@ struct WalletAssetsView: View {
                         .overlay(Circle().stroke(PostkeyTheme.surface, lineWidth: 2))
                 }
             }.accessibilityHidden(true)
-            Text(ledger.map { "Check USDC and ETH for network fees on " + $0.displayName + "." } ?? "Check this Postkey wallet for ETH, POL and selected stablecoins on Polygon, Ethereum, Base and Arbitrum.")
+            Text(ledger.map { "Check USDC and ETH for network fees on " + $0.displayName + "." } ?? "See ETH, POL and selected stablecoins on Polygon, Ethereum, Base and Arbitrum, with an estimated value in USD.")
                 .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
                 .lineSpacing(2).fixedSize(horizontal: false, vertical: true)
             Button(action: check) {
@@ -180,24 +204,32 @@ struct WalletAssetsView: View {
     private var results: some View {
         VStack(alignment: .leading, spacing: 10) {
             if let checkedAt {
-                BalanceCheckTime(date: checkedAt)
+                if ledger?.isTestnet == true {
+                    PostkeyStatusBadge("Test network", color: PostkeyTheme.amber)
+                    BalanceCheckTime(date: checkedAt)
+                } else {
+                    ValuationHeader(estimate: summary, date: checkedAt)
+                }
             }
             if balances.allSatisfy(\.isUnavailable) {
                 Text("No balances could be read. Open a network for details.")
                     .foregroundStyle(PostkeyTheme.amber).font(.subheadline.weight(.medium))
             } else if balances.contains(where: { $0.isPartial || $0.isUnavailable }) {
-                Text("Some balances couldn’t be checked. Refresh to try again.")
+                let missing = balances.flatMap(\.assets).filter { $0.amount == nil }.count
+                Text(missing == 1 ? "One balance is unavailable. Refresh to try again." :
+                        "\(missing) balances are unavailable. Refresh to try again.")
                     .foregroundStyle(PostkeyTheme.amber).font(.subheadline.weight(.medium))
             } else if !balances.contains(where: { $0.hasFunds }) {
-                Text("No balance in the assets checked. Other accounts and tokens may have funds.")
+                Text("The listed assets are zero at this address. You can check a different account without switching wallets.")
                     .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
             }
+            if showComparisonFirst { comparisonLink }
             ForEach(balances.sorted { $0.id == 137 && $1.id != 137 }) { network in
                 DisclosureGroup(isExpanded: Binding(
                     get: { selection == network.id },
                     set: { expanded in selection = expanded ? network.id : nil }
                 )) {
-                    AssetAmounts(network: network)
+                    AssetAmounts(network: network, rates: rates)
                 } label: {
                     HStack(spacing: 12) {
                         NetworkSymbol(chain: network.id, diameter: 34)
@@ -211,12 +243,7 @@ struct WalletAssetsView: View {
                                 }
                             }
                             if typeSize < .xxLarge { Spacer(minLength: 0) }
-                            Text(network.isUnavailable ? "Unavailable" : network.isPartial ? "Partial" :
-                                    network.hasFunds ? "Balance found" : "Checked")
-                                .font(.caption.weight(.medium))
-                                .foregroundStyle(network.isPartial || network.isUnavailable
-                                                 ? PostkeyTheme.amber : network.hasFunds
-                                                 ? PostkeyTheme.emerald : PostkeyTheme.textSecondary)
+                            NetworkValue(network: network, estimate: rates.estimate(for: [network]))
                         }
                     }.frame(minHeight: 48)
                 }
@@ -229,8 +256,78 @@ struct WalletAssetsView: View {
     }
 }
 
+private struct ValuationHeader: View {
+    let estimate: PortfolioEstimate
+    let date: Date
+    @State private var showSource = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .center, spacing: 4) {
+                Text(estimate.isPartial && estimate.dollars != nil ? "Partial estimate · USD" : "Estimated value · USD")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(PostkeyTheme.textSecondary)
+                Spacer(minLength: 0)
+                Button { showSource = true } label: {
+                    Image(systemName: "info.circle").frame(width: 44, height: 44)
+                }
+                .buttonStyle(PostkeyPressStyle())
+                .accessibilityLabel("About USD estimates")
+            }
+            if let dollars = estimate.display {
+                Text(verbatim: dollars)
+                    .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
+                    .foregroundStyle(PostkeyTheme.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityLabel(dollars == "< $0.01" ? "Less than one US cent" : dollars)
+            } else {
+                Text("Unavailable").font(.title2.weight(.semibold))
+                    .foregroundStyle(PostkeyTheme.amber)
+            }
+            BalanceCheckTime(date: date)
+            if estimate.missingPrices > 0 {
+                Text(estimate.missingPrices == 1 ? "One holding has no USD price." :
+                        "\(estimate.missingPrices) holdings have no USD price.")
+                    .font(.footnote.weight(.medium)).foregroundStyle(PostkeyTheme.amber)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .privacySensitive()
+        .alert("About USD estimates", isPresented: $showSource) {
+            Button("Done", role: .cancel) {}
+        } message: {
+            Text("This estimate covers the listed assets at this address when you last checked. Postkey requests public USD rates from Coinbase without sharing your address or balances. USDT0 and USDC.e use USDT and USDC reference rates. Actual trade prices can differ.")
+        }
+    }
+}
+
+private struct NetworkValue: View {
+    let network: NetworkBalance
+    let estimate: PortfolioEstimate
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            if network.chain.isTestnet {
+                Text(network.isUnavailable ? "Unavailable" : network.isPartial ? "Partial" : "Checked")
+            } else if let value = estimate.display {
+                Text(verbatim: value).monospacedDigit()
+                if estimate.isPartial {
+                    Text("Partial").font(.caption).foregroundStyle(PostkeyTheme.amber)
+                }
+            } else {
+                Text(network.isUnavailable ? "Unavailable" : "USD unavailable")
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .foregroundStyle(estimate.isPartial || network.isUnavailable ? PostkeyTheme.amber :
+                            network.hasFunds ? PostkeyTheme.textPrimary : PostkeyTheme.textSecondary)
+        .accessibilityElement(children: .combine)
+        .privacySensitive()
+    }
+}
+
 private struct AssetAmounts: View {
     let network: NetworkBalance
+    let rates: PortfolioRates
 
     private var issue: String? {
         switch network.verificationIssue {
@@ -258,23 +355,31 @@ private struct AssetAmounts: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(symbol).font(.subheadline.weight(.medium)).fixedSize()
                         Spacer(minLength: 4)
-                        amount(value).fixedSize()
+                        amount(value, alignment: .trailing).fixedSize()
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(symbol).font(.subheadline.weight(.medium))
-                        amount(value).fixedSize(horizontal: false, vertical: true)
+                        amount(value, alignment: .leading).fixedSize(horizontal: false, vertical: true)
                     }
                 }.accessibilityElement(children: .combine)
             }
         }.padding(.vertical, 9).privacySensitive()
     }
 
-    private func amount(_ value: AssetBalance) -> some View {
-        Text(verbatim: value.amount ?? "Unavailable")
-            .font(.body.monospacedDigit().weight(.medium))
-            .foregroundStyle(value.amount == nil ? PostkeyTheme.amber : value.isPositive
-                             ? PostkeyTheme.textPrimary : PostkeyTheme.textSecondary)
-            .environment(\.layoutDirection, .leftToRight)
+    private func amount(_ value: AssetBalance, alignment: HorizontalAlignment) -> some View {
+        VStack(alignment: alignment, spacing: 3) {
+            Text(verbatim: value.amount ?? "Unavailable")
+                .font(.body.monospacedDigit().weight(.medium))
+                .foregroundStyle(value.amount == nil ? PostkeyTheme.amber : value.isPositive
+                                 ? PostkeyTheme.textPrimary : PostkeyTheme.textSecondary)
+                .environment(\.layoutDirection, .leftToRight)
+            if value.isPositive && !network.chain.isTestnet {
+                let usd = rates.dollars(for: value).map(PortfolioEstimate.formatUSD)
+                Text(verbatim: usd ?? "USD unavailable")
+                    .font(.caption.monospacedDigit().weight(.medium))
+                    .foregroundStyle(usd == nil ? PostkeyTheme.amber : PostkeyTheme.textSecondary)
+            }
+        }
     }
 }
 
@@ -294,14 +399,15 @@ private struct PolygonReadout: View {
     let address: String
     let preferences: RpcPreferences
     @State private var result: NetworkBalance?
+    @State private var rates: PortfolioRates = .unavailable
     @State private var checkedAt: Date?
     @State private var request: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if request == nil, let result, let checkedAt {
-                AssetAmounts(network: result)
-                BalanceCheckTime(date: checkedAt)
+                ValuationHeader(estimate: rates.estimate(for: [result]), date: checkedAt)
+                AssetAmounts(network: result, rates: rates)
             }
             Text("Checking shares this public address with the Polygon provider to look up POL and USDT.")
                 .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
@@ -313,9 +419,12 @@ private struct PolygonReadout: View {
         }
         .task(id: request) {
             guard let request else { return }
+            async let prices = PortfolioValuationService().rates()
             let value = await WalletBalanceService().polygonBalances(for: address, preferences: preferences)
+            let snapshot = await prices
             guard !Task.isCancelled, request == self.request else { return }
             result = value
+            rates = snapshot
             checkedAt = .now
             self.request = nil
         }
@@ -323,6 +432,7 @@ private struct PolygonReadout: View {
             request = nil
             checkedAt = nil
             result = nil
+            rates = .unavailable
         }
         .onDisappear { request = nil }
     }
@@ -389,7 +499,7 @@ struct PolygonAddressView: View {
                                           message: "Both wallets show the same public address on Polygon.")
                         } else {
                             PostkeyBanner(.info, title: "Different addresses",
-                                          message: "You can view this balance here. Grok Bot checks the address in your Postkey wallet.")
+                                          message: "Grok Bot still checks its connected address. To use another wallet, add it from the wallet menu and reconnect Grok Bot.")
                         }
                     }
                     PolygonReadout(address: pasted, preferences: preferences).id(pasted)

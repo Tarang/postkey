@@ -92,13 +92,13 @@ Grok Bot opens the QR page itself. The public MCP address can be shared. The QR 
 
 ### Check an existing balance
 
-Build 5 can check balances without a deposit, a connection to another app or a spending signature.
+The iPhone app can check balances without a deposit, a connection to another app or a spending signature.
 
 - In **Wallet**, tap **Check balances** to query the Postkey public address on Ethereum, Base, Arbitrum and Polygon. It checks native coins and selected stablecoins. An unavailable balance means a lookup failed. A zero applies only to the listed asset on that network.
 - For an address from another app, copy its public Polygon address. Tap **Check a Polygon address** on the welcome screen or in **Wallet**, then paste the address. If a Postkey wallet is open, the comparison happens on the phone. **Check Polygon balance** sends the pasted address to the Polygon RPC provider only. This check never imports keys, replaces the wallet or changes the account used by Grok Bot.
 - To check the connected account in Grok Bot, ask it to call `wallet_portfolio` with `chain` set to `polygon` and show the full address, POL and USDT0. Compare the address with the one in the original wallet. The default tool call checks only Base, Arbitrum and their Sepolia networks. The explicit Polygon request checks chain 137 and queries the connected public address via the [Polygon RPC provider](https://docs.polygon.technology/pos/reference/rpc-endpoints).
 
-Polygon is read-only. Polygon USDT and USDT0 [share a contract](https://blog.usdt0.to/polygon-usdt-now-upgraded-to-usdt0-1-3b-in-usdt-liquidity-available-natively-omnichain) and appear once. There is no support for sending, quoting or signing on Polygon. A Postkey backup password protects a Postkey backup file. It cannot import a wallet from another app’s recovery phrase.
+Polygon is read-only. Polygon USDT and USDT0 [share a contract](https://blog.usdt0.to/polygon-usdt-now-upgraded-to-usdt0-1-3b-in-usdt-liquidity-available-natively-omnichain) and appear once. There is no support for sending, quoting or signing on Polygon. A Postkey backup password protects a Postkey backup file. To import an existing EVM account in build 7, follow the separate [account import steps](IPHONE.md#use-an-existing-phantom-account).
 
 ---
 

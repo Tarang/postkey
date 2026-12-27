@@ -136,6 +136,7 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     public static let smartP256PubKeyAccount = "org.postkey.spending.smart.se-p256-pubkey.v1"
     private static let ledgerRecordAccount = "org.postkey.spending.ledger.p256.v2"
     private let ledgerProfile: Bool
+    private let standardProfileID: UUID?
     let keychainService: String
     private let selectionLock = NSLock()
     private var standardVaultID: UUID?
@@ -156,10 +157,12 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     private let invalidationObserver: @Sendable (SecurityError) -> Void
 
     public init(ledgerProfile: Bool = false,
+                standardProfileID: UUID? = nil,
                 standardVaultID: UUID? = nil,
                 invalidationObserver: @escaping @Sendable (SecurityError) -> Void = { _ in }) {
         self.ledgerProfile = ledgerProfile
-        keychainService = ledgerProfile ? "org.postkey.wallet.spending.ledger.v2" : "org.postkey.wallet.spending"
+        self.standardProfileID = standardProfileID
+        keychainService = "org.postkey.wallet.spending" + LedgerProfile.keySuffix(ledgerProfile, standardProfileID)
         self.standardVaultID = standardVaultID
         self.invalidationObserver = invalidationObserver
     }
@@ -177,7 +180,7 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     // MARK: Option B — Standard Pocket SE-ECIES Wrapper
 
     private func scoped(_ name: String, id: UUID?) -> String {
-        let prefix = ledgerProfile ? name + ".ledger.v2" : name
+        let prefix = name + LedgerProfile.keySuffix(ledgerProfile, standardProfileID)
         return id.map { prefix + "." + $0.uuidString } ?? prefix
     }
 
@@ -186,7 +189,7 @@ public final class SecureEnclaveSpendingKeyStore: SpendingKeyStoreProtocol, @unc
     public func stageStandardVault(_ blob: Data, rawKek32: Data) throws -> UUID {
         guard !ledgerProfile else { throw LedgerProfileError.ledgerOnly }
         let id = UUID()
-        let stage = SecureEnclaveSpendingKeyStore(standardVaultID: id)
+        let stage = SecureEnclaveSpendingKeyStore(standardProfileID: standardProfileID, standardVaultID: id)
         do {
             try stage.createStandardPocketWrappingKey()
             let wrapped = try stage.wrapVaultKeyWithSecureEnclave(rawKek32)

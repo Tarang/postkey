@@ -71,6 +71,13 @@ public final class RecoveryKitService: Sendable {
     ) throws -> PocketConfiguration {
         let handle = try coreBridge.restoreEoaPocketFromRecoveryKit(kitJson: kitJson, passphrase: passphrase)
 
+        return try stageRestoredAccount(handle)
+    }
+
+    // Only a confirmed public address can enter the same staged save flow
+    // that handles a decrypted backup. No mnemonic is saved to the policy.
+    func stageRestoredAccount(_ handle: OpaqueSpendingKeyHandle) throws -> PocketConfiguration {
+        guard handle.pocketMode == .standardEOA else { throw WalletCommitError.walletChanged }
         var rawKek = Data(count: 32)
         let rc = rawKek.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard rc == errSecSuccess else {
@@ -113,10 +120,14 @@ public final class RecoveryKitService: Sendable {
 }
 
 enum WalletCommitError: LocalizedError {
-    case walletChanged, storageUnavailable
+    case walletChanged, storageUnavailable, duplicate(String), addInstead
 
     var errorDescription: String? {
         switch self {
+        case .addInstead:
+            return "This is a different account. Tap your wallet name, then Add wallet to open it alongside your current one."
+        case .duplicate(let name):
+            return "This account is already saved as “\(name)”. Open it in Wallets instead."
         case .walletChanged:
             return "The wallet changed or a payment is in progress. Finish that action and try again."
         case .storageUnavailable:
@@ -134,10 +145,19 @@ extension AppContainer {
         guard let generation = next.standardVaultID, generation != policyStore.pocketConfig?.standardVaultID else {
             throw WalletCommitError.walletChanged
         }
-        guard !Task.isCancelled, !isProcessingApproval, policyStore.pocketConfig == previous,
+        guard !Task.isCancelled, isSelectedWallet, !isProcessingApproval, policyStore.pocketConfig == previous,
               previous?.pocketMode != .smartAccountP256, next.pocketMode == .standardEOA else {
             spendingStore.removeStandardVault(generation)
             throw WalletCommitError.walletChanged
+        }
+        if let duplicate = policyStore.otherWalletName?(next.pocketAddress) {
+            spendingStore.removeStandardVault(generation)
+            throw WalletCommitError.duplicate(duplicate)
+        }
+        if let previous, previous.isBackupVerified,
+           previous.pocketAddress.lowercased() != next.pocketAddress.lowercased() {
+            spendingStore.removeStandardVault(generation)
+            throw WalletCommitError.addInstead
         }
         let changed: Bool
         do {

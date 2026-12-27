@@ -13,6 +13,12 @@ Connecting Grok gives it the permissions shown on the phone. The QR code identif
 
 The iPhone dollar limits depend on prices. Enable **Require USD estimates** to block a payment if either its value or its fee cannot be priced. Price estimates can change. The contract measures limits in token units and ETH, independently of those estimates.
 
+### Multiple Standard wallets
+
+Each additional wallet has an independent device identity, spending vault, policy file, activity log and pending payment records. Selecting a different wallet changes the active iPhone profile. Existing remote grants remain bound to their original wallet and must be explicitly revoked to end access. Only the active wallet runs foreground sync. Archive is reversible and retains keys.
+
+Importing an existing account gives Postkey signing authority for that entire address. For a separate spending allowance, keep a dedicated account. Import is local and passes the entered words from the iPhone interface to the native code. Swift strings and keyboard buffers cannot be guaranteed to disappear immediately. Only the selected account key goes into the encrypted vault and any resulting Postkey export. The original wallet retains its own signing authority.
+
 ### Ledger authority and release conditions
 
 The recovery account has full withdrawal authority even during a freeze. Anyone with control of that account can change permissions or recover the wallet's assets. Verify the recovery address on the Ledger itself. Selecting an address in a browser wallet cannot establish where the key is stored. Never enter a Ledger backup phrase into Postkey. The phone and browser exchange public setup data only.

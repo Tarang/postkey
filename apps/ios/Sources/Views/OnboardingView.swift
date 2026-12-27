@@ -5,7 +5,9 @@ public struct OnboardingView: View {
     @Bindable public var viewModel: OnboardingViewModel
 
     @Environment(\.ledgerProfile) private var profile
+    @Environment(\.horizontalSizeClass) private var widthClass
     @State private var showRestore = false
+    @State private var showPhraseImport = false
     @State private var showReset = false
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .largeTitle) private var headlineSize: CGFloat = 40
@@ -44,8 +46,17 @@ public struct OnboardingView: View {
                     password: $viewModel.restorePassphrase, error: $viewModel.errorMessage,
                     isBusy: viewModel.isBusy, replacingWallet: false,
                     open: viewModel.loadBackupFileForRestore,
-                    restore: { await viewModel.restoreOfflineFromKit() }
+                    restore: {
+                        guard viewModel.container.policyStore.pocketConfig == nil else {
+                            viewModel.errorMessage = "This wallet is already set up. Add another wallet to open this backup."
+                            return
+                        }
+                        await viewModel.restoreOfflineFromKit()
+                    }
                 )
+            }
+            .sheet(isPresented: $showPhraseImport) {
+                RecoveryPhraseView(container: viewModel.container)
             }
             .confirmationDialog("Start over?", isPresented: $showReset, titleVisibility: .visible) {
                 Button("Remove unfinished wallet", role: .destructive) {
@@ -63,54 +74,62 @@ public struct OnboardingView: View {
 
     private var welcome: some View {
         GeometryReader { bounds in
+            let adding = profile?.isAddingWallet == true
             let split = bounds.postkeyDivision
-            let horizontal = split.map { $0.width < $0.height } ?? (bounds.size.width >= 600 && !typeSize.isAccessibilitySize)
+            let horizontal = PostkeyPanes(size: bounds.size, division: split, regular: widthClass == .regular,
+                                          accessibility: typeSize.isAccessibilitySize).horizontal
+            let separatePanes = horizontal || split != nil
             let compact = bounds.size.height < 690 || typeSize.isAccessibilitySize
             let pane = max(0, (split.map { $0.width > $0.height ? $0.minY : bounds.size.height } ?? bounds.size.height) - 48)
-            let artHeight = min(horizontal ? 430 : 375, max(112, pane * (horizontal ? 0.72 : compact ? 0.33 : 0.46)))
+            let narrow = horizontal ? bounds.size.width < 735 : bounds.size.width < 360
+            let artHeight = separatePanes ? min(430, pane * 0.72)
+                : min(310, max(106, pane * (adding || compact ? 0.23 : 0.34)))
 
             AdaptiveColumns {
                 VStack(spacing: 6) {
                     HStack {
-                        PostkeyWordmark()
-                        Spacer()
-                        Menu {
-                            Button { profile?.switchToLedger() } label: {
-                                Label(profile?.hasLedger == true ? "Open Ledger wallet" : "Set up a Ledger wallet", systemImage: "key")
-                            }
-                        } label: {
-                            Image(systemName: "ellipsis.circle")
-                                .font(.title2.weight(.medium))
-                                .foregroundStyle(PostkeyTheme.textPrimary)
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
+                        if profile?.canReturn == true {
+                            ReturnToWalletsButton(viewModel: viewModel)
+                        } else {
+                            PostkeyWordmark()
                         }
-                        .accessibilityLabel("More wallet options")
+                        Spacer(minLength: 0)
+                        if !adding && (LedgerDeployment.current != nil || profile?.hasLedger == true) { ledgerMenu }
                     }
                     PostkeyHero()
                         .frame(maxWidth: .infinity)
                         .frame(height: artHeight)
                         .accessibilityHidden(true)
                 }
-                .frame(minHeight: horizontal ? pane : 0)
+                .frame(minHeight: separatePanes ? pane : 0)
             } detail: {
-                VStack(alignment: .leading, spacing: compact ? 20 : 32) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("You approve\nevery payment.")
-                            .font(.system(size: bounds.size.width < 360 ? headlineSize * 0.82 : headlineSize, weight: .bold))
+                VStack(alignment: .leading, spacing: compact || adding ? 16 : 24) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if adding, let name = profile?.activeName {
+                            Label(name, systemImage: "wallet.bifold")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(PostkeyTheme.accent)
+                        }
+                        Text(adding ? "Add a wallet" : "You approve\nevery payment.")
+                            .font(.system(size: narrow ? headlineSize * 0.85 : headlineSize, weight: .bold))
                             .tracking(-1.1)
                             .accessibilityAddTraits(.isHeader)
-                        Text("Connect Grok Bot or Claude with a scan. Review each request before money moves.")
+                        Text(adding ? "Your other wallets keep their balances and app connections."
+                             : "Connect Grok Bot or Claude. Review each request on your iPhone before money moves.")
                             .font(.body)
                             .foregroundStyle(PostkeyTheme.textSecondary)
                             .lineSpacing(2)
                     }
                     .fixedSize(horizontal: false, vertical: true)
                     VStack(spacing: 10) {
-                        PostkeyPrimaryButton("Create a new wallet") { viewModel.proceedFromWelcome() }
-                        PostkeySecondaryButton("Restore a Postkey backup") {
-                            viewModel.errorMessage = nil
-                            showRestore = true
+                        if adding {
+                            additionalWalletChoices
+                        } else {
+                            PostkeyPrimaryButton("Create a new wallet") { viewModel.proceedFromWelcome() }
+                            PostkeySecondaryButton("Restore a Postkey backup", icon: "lock.doc", action: openBackup)
+                            PostkeySecondaryButton("Import recovery phrase", icon: "text.alignleft") {
+                                showPhraseImport = true
+                            }
                         }
                         NavigationLink {
                             PolygonAddressView(current: nil, preferences: RpcPreferences())
@@ -121,8 +140,70 @@ public struct OnboardingView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: horizontal ? pane : 0, alignment: .leading)
+                .disabled(viewModel.isBusy)
             }
         }
+    }
+
+    private var ledgerMenu: some View {
+        Menu {
+            Button { profile?.switchToLedger() } label: {
+                Label(profile?.hasLedger == true ? "Open Ledger wallet" : "Set up a Ledger wallet", systemImage: "key")
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title2.weight(.medium))
+                .foregroundStyle(PostkeyTheme.textPrimary)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("More wallet options")
+        .disabled(viewModel.isBusy)
+    }
+
+    private func openBackup() {
+        viewModel.errorMessage = nil
+        showRestore = true
+    }
+
+    private var additionalWalletChoices: some View {
+        PostkeyCard(padding: 16) {
+            choice("Create a new wallet", icon: "plus", hint: "Get a new address.") {
+                viewModel.proceedFromWelcome()
+            }
+            Divider()
+            choice("Restore a Postkey backup", icon: "lock.doc", hint: "Use a file or encrypted text.", action: openBackup)
+            Divider()
+            choice("Import recovery phrase", icon: "text.alignleft", hint: "Use your wallet’s recovery words.") {
+                showPhraseImport = true
+            }
+        }
+    }
+
+    private func choice(_ title: String, icon: String, hint: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                    .frame(width: 24)
+                    .foregroundStyle(PostkeyTheme.accent)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.headline)
+                    Text(hint).font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(PostkeyTheme.textMuted)
+                    .accessibilityHidden(true)
+            }
+            .multilineTextAlignment(.leading)
+            .frame(minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PostkeyPressStyle())
     }
 
     private var password: some View {
@@ -146,6 +227,30 @@ public struct OnboardingView: View {
         .navigationTitle("New wallet")
     }
 
+}
+
+private struct ReturnToWalletsButton: View {
+    let viewModel: OnboardingViewModel
+    @Environment(\.ledgerProfile) private var profile
+
+    var body: some View {
+        if profile?.canReturn == true {
+            Button {
+                guard !viewModel.isBusy, profile?.canReturn == true else { return }
+                profile?.returnToPrevious()
+            } label: {
+                Label("Return to wallets", systemImage: "chevron.backward")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PostkeyTheme.textPrimary)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: 44)
+                    .background(PostkeyTheme.surfaceElevated, in: Capsule())
+            }
+            .buttonStyle(PostkeyPressStyle())
+            .disabled(viewModel.isBusy)
+        }
+    }
 }
 
 // Only shown when making a new backup. Restoring an older backup accepts
@@ -236,6 +341,7 @@ private struct BackupSetup: View {
                     subtitle: "Keep this file somewhere you can reach if you lose your iPhone. Store your password separately."
                 )
             }
+            ReturnToWalletsButton(viewModel: viewModel)
         } detail: {
             if verifying {
                 verification
@@ -427,7 +533,7 @@ struct BackupImportSheet: View {
                     subtitle: "Choose the encrypted file or text you saved in Postkey. You can restore it offline."
                 )
                 Label {
-                    Text("Recovery words from Phantom or another wallet won’t work here. Keep them private.")
+                    Text("Have recovery words? Choose Import recovery phrase during wallet setup. Keep the words private.")
                         .fixedSize(horizontal: false, vertical: true)
                 } icon: {
                     Image(systemName: "hand.raised")
@@ -478,11 +584,11 @@ struct BackupImportSheet: View {
                         else { submit() }
                     }
                     .disabled(password.isEmpty)
-                    .alert("Replace the wallet on this iPhone?", isPresented: $confirmReplacement) {
-                        Button("Replace wallet", role: .destructive) { submit() }
+                    .alert("Restore this wallet?", isPresented: $confirmReplacement) {
+                        Button("Restore wallet") { submit() }
                         Button("Cancel", role: .cancel) {}
                     } message: {
-                        Text("Save your current backup and password first. A different wallet will need new connections. Restoring won’t revoke apps on the old wallet.")
+                        Text("Only a matching backup can refresh this wallet. To restore another account, use Add wallet.")
                     }
                 }
             }

@@ -231,6 +231,7 @@ private extension AuthorizationLogEntry {
         switch eventType {
         case "STANDARD_POCKET_CREATED": return "Postkey created a new address. The password protects its backup file."
         case "SMART_POCKET_CREATED": return "Postkey created a smart wallet with Ledger recovery."
+        case "WALLET_ACCOUNT_IMPORTED": return "You added this account from a recovery phrase on this iPhone."
         case "OFFLINE_RECOVERY_RESTORED": return "Postkey recovered this address from an encrypted Postkey backup."
         default: return nil
         }
@@ -259,6 +260,7 @@ private extension AuthorizationLogEntry {
         case "RECOVERY_KIT_EXPORTED": return ("Backup created", "externaldrive", accent)
         case "STANDARD_POCKET_CREATED": return ("Wallet created", "wallet.bifold", accent)
         case "SMART_POCKET_CREATED": return ("Smart wallet created", "wallet.bifold", accent)
+        case "WALLET_ACCOUNT_IMPORTED": return ("Account imported", "wallet.bifold", success)
         case "OFFLINE_RECOVERY_RESTORED": return ("Wallet restored", "arrow.counterclockwise", accent)
         case "ADDRESS_BOOK_ADDED": return ("Contact saved", "person", accent)
         case "DEVICE_KEM_ROTATED": return ("Device key updated", "key", accent)
@@ -396,7 +398,7 @@ struct WalletBackupView: View {
                     viewModel.errorMessage = nil
                     showRestoreSheet = true
                 }
-                Text("Only a Postkey backup can restore this wallet. Never share your file, password or recovery words.")
+                Text("Use a backup for this address. To restore a different account, choose Add wallet from the wallet menu.")
                     .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
             }
         }

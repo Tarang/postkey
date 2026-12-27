@@ -13,11 +13,11 @@ public final class BiometricRecoveryManager {
     let domainStateStorageKey: String
     private let defaults: UserDefaults
 
-    public init(defaults: UserDefaults = .standard, ledgerProfile: Bool = false) {
+    public init(defaults: UserDefaults = .standard, ledgerProfile: Bool = false, standardProfileID: UUID? = nil) {
         self.defaults = defaults
         domainStateStorageKey = ledgerProfile
             ? "org.postkey.biometry.evaluatedDomainState.ledger.v2"
-            : "org.postkey.biometry.evaluatedDomainState.v1"
+            : "org.postkey.biometry.evaluatedDomainState.v1" + LedgerProfile.keySuffix(false, standardProfileID)
         refreshBiometryCapability()
     }
 
