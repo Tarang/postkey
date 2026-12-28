@@ -71,7 +71,9 @@ export class EvmRpcClient {
   }
 
   public async call<T = string>(rpcUrl: string, method: string, params: unknown[]): Promise<T> {
-    const resp = await this.fetchImpl(rpcUrl, {
+    // Workers rejects global fetch when invoked as a method of an RPC client.
+    const fetchImpl = this.fetchImpl;
+    const resp = await fetchImpl(rpcUrl, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -103,8 +105,12 @@ export class EvmRpcClient {
   }
 
   public async getNativeBalance(rpcUrl: string, address: string): Promise<bigint> {
-    const hex = await this.call<string>(rpcUrl, "eth_getBalance", [address, "latest"]);
-    return BigInt(hex || "0x0");
+    const hex = await this.call<unknown>(rpcUrl, "eth_getBalance", [address, "latest"]);
+    // A JSON-RPC quantity is unpadded. Only an explicit 0x0 means zero.
+    if (typeof hex !== "string" || !/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]{0,63})$/.test(hex)) {
+      throw new Error("Invalid native balance response");
+    }
+    return BigInt(hex);
   }
 
   public async getErc20Balance(
@@ -114,11 +120,14 @@ export class EvmRpcClient {
   ): Promise<bigint> {
     const padded = holderAddress.toLowerCase().replace(/^0x/, "").padStart(64, "0");
     const data = `0x70a08231${padded}`; // balanceOf(address)
-    const hex = await this.call<string>(rpcUrl, "eth_call", [
+    const hex = await this.call<unknown>(rpcUrl, "eth_call", [
       { to: tokenContract, data },
       "latest",
     ]);
-    if (!hex || hex === "0x") return 0n;
+    // balanceOf returns a 32-byte ABI word. An empty result (0x) carries no balance.
+    if (typeof hex !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(hex)) {
+      throw new Error("Invalid token balance response");
+    }
     return BigInt(hex);
   }
 

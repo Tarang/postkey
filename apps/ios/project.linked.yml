@@ -23,7 +23,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "0.1.0"
-    CURRENT_PROJECT_VERSION: "2"
+    CURRENT_PROJECT_VERSION: "7"
     TARGETED_DEVICE_FAMILY: "1,2"
     SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
     ENABLE_USER_SCRIPT_SANDBOXING: YES
@@ -59,6 +59,8 @@ targets:
       - path: Resources/Assets.xcassets
       - path: Resources/PostkeySmartAccountCreationCode.hex
         buildPhase: resources
+      - path: Resources/PostkeySmartAccountV2.hex
+        buildPhase: resources
     dependencies:
       - target: PostkeyCore
       - framework: ../../crates/postkey-ffi/build/PostkeyCore.xcframework
@@ -67,12 +69,16 @@ targets:
       path: Resources/Info.plist
       properties:
         CFBundleDisplayName: Postkey
+        PostkeyHost: "$(POSTKEY_HOST)"
+        PostkeyLedgerChainID: "$(POSTKEY_LEDGER_CHAIN_ID)"
+        PostkeyLedgerFactory: "$(POSTKEY_ACCOUNT_FACTORY_V2_ADDRESS)"
+        PostkeyWorkerFingerprint: "$(POSTKEY_WORKER_FINGERPRINT)"
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
         LSRequiresIPhoneOS: true
         NSFaceIDUsageDescription: "Postkey requires Face ID for every on-chain transaction approval and hardware-protected spending key operation."
-        NSCameraUsageDescription: "Postkey uses the camera to scan pairing QR codes from your Postkey admin CLI and recipient wallet addresses."
+        NSCameraUsageDescription: "Scan the QR code shown in your browser to review an app connection."
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
           NSAllowsLocalNetworking: false
@@ -82,9 +88,11 @@ targets:
           UIColorName: AccentColor
         UIRequiredDeviceCapabilities:
           - arm64
-        UIRequiresFullScreen: true
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortraitUpsideDown
     settings:
       base:
         PRODUCT_NAME: Postkey

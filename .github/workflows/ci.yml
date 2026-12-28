@@ -109,6 +109,29 @@ jobs:
         working-directory: contracts
         run: forge build --sizes
 
+      - name: Verify Ledger wallet bytecode matches the Worker and iPhone
+        run: python3 scripts/sync-ledger-contracts.py --check
+
+      - name: Setup pnpm for Ledger controls
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          version: 10
+
+      - name: Setup Node.js for local Ledger tests
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: "24"
+
+      - name: Rehearse wallet activation, policy changes and recovery on Anvil
+        run: |
+          node --test scripts/ledger-preflight.test.mjs
+          node scripts/ledger-rehearsal.mjs
+          pnpm -C ledger install --frozen-lockfile
+          pnpm -C ledger run typecheck
+          pnpm -C ledger test
+          pnpm -C ledger run test:anvil
+          pnpm -C ledger run build
+
       - name: Run adversarial & fuzz tests (Osaka — live 0x0100 P-256 precompile)
         working-directory: contracts
         run: forge test --profile ci --hardfork osaka -vv

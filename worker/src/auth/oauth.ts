@@ -1,15 +1,21 @@
 import { bytesToHex, sha256, utf8ToBytes } from "../crypto/encoding.js";
 import { getCoordinatorStub } from "../do/coordinator.js";
+import type { LinkSession } from "../do/links.js";
 import { sanitizeUntrustedString } from "../sanitize.js";
-import { ALLOWED_AGENT_SCOPES, PostkeyError, type Env } from "../types.js";
+import { ALLOWED_AGENT_SCOPES, PostkeyError, type AgentScope, type Env } from "../types.js";
+import { appIdentity, linkPage, pendingPage, resultPage } from "./authorization-page.js";
+import { buildWwwAuthenticateHeader } from "./middleware.js";
 import { validateAndNormalizeScopes } from "./scopes.js";
+import { internalPost, linkQR } from "./wallet-link.js";
+import { routeToken, withWallet } from "./wallet-route.js";
 
-function json(data: unknown, status = 200): Response {
+function json(data: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       "content-type": "application/json; charset=utf-8",
       "cache-control": "no-store",
+      ...headers,
     },
   });
 }
@@ -326,17 +332,63 @@ async function resolveOAuthClient(
   throw new PostkeyError(400, "INVALID_CLIENT", `Unknown OAuth client_id: ${clientId}`);
 }
 
+function html(body: string, status = 200, headers: Record<string, string> = {}): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      ...headers,
+    },
+  });
+}
+
+// Keep API errors intact. For a browser, explain the next step without
+// echoing untrusted client metadata or protocol diagnostics to the page.
+async function browserAuthorization(request: Request, handle: () => Promise<Response>): Promise<Response> {
+  const accept = request.headers.get("accept") ?? "";
+  if (!accept.includes("text/html") || accept.includes("application/json")) return handle();
+  let status: number;
+  try {
+    const response = await handle();
+    if (response.status < 400 || !response.headers.get("content-type")?.includes("application/json")) {
+      return response;
+    }
+    status = response.status;
+  } catch (error) {
+    if (!(error instanceof PostkeyError)) throw error;
+    status = error.status;
+  }
+  if (status === 401 || status === 404 || status === 410) {
+    return html(resultPage("This request has ended",
+      status === 401
+        ? "Open the original browser tab. If it’s closed or cookies are blocked, allow cookies for Postkey and reconnect from your app."
+        : "Return to the app you wanted to connect. If it’s still waiting, start a new connection and keep that browser window open."),
+      status, status === 401 ? { "www-authenticate": buildWwwAuthenticateHeader(request) } : {});
+  }
+  if (status === 403) {
+    return html(resultPage("Connection blocked",
+      "Check whether your wallet is frozen in Postkey before trying again."), status);
+  }
+  return html(resultPage("Couldn’t connect",
+    "Close this page and try again from your app. If this keeps happening, open Apps in Postkey and copy the MCP link again."), status);
+}
+
 /**
  * Owner-Authenticated OAuth 2.1 `/oauth/authorize`:
  * NEVER auto-approves or issues an authorization code without authenticated owner phone consent!
- * Creates a pending consent in DO (with PKCE S256 + strict scope validation) and returns a
- * waiting page / pending consent handle until the paired phone approves via `/v1/device/oauth/consents/:id/decision`.
+ * Creates a short-lived link after validating the client, redirect, scopes and PKCE.
+ * Scanning selects a wallet. Its phone must still explicitly decide the consent.
  */
 export async function handleOAuthAuthorize(
   request: Request,
   env: Env,
   fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
+  return browserAuthorization(request, () => authorize(request, env, fetchImpl));
+}
+
+async function authorize(request: Request, env: Env, fetchImpl: typeof fetch): Promise<Response> {
   const url = new URL(request.url);
   const params =
     request.method === "POST"
@@ -376,165 +428,73 @@ export async function handleOAuthAuthorize(
     );
   }
 
-  const stub = getCoordinatorStub(env);
-  const accept = request.headers.get("accept") ?? "";
-  const esc = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
-
-  // Verify at least one active paired phone exists before creating a pending consent
-  const stateResp = await stub.fetch("http://do/internal/state");
-  if (stateResp.ok) {
-    const coordState = (await stateResp.json()) as { paired?: boolean; pocket?: unknown };
-    if (coordState.paired === false) {
-      if (accept.includes("application/json")) {
-        throw new PostkeyError(
-          412,
-          "NO_PAIRED_DEVICE",
-          "No Postkey mobile device is paired yet. Open the Postkey app on your phone and pair this server first, then reconnect your AI agent."
-        );
-      }
-      const unpairedHtml = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
-<title>Postkey — Pair Your Phone First</title>
-<style>body{font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#111} .box{border:1px solid #ddd;border-radius:12px;padding:20px} .muted{color:#555;font-size:14px}</style>
-</head>
-<body>
-<div class="box">
-  <h2>Pair Your Postkey App First</h2>
-  <p>No phone is paired with this Postkey server yet, so <strong>${esc(client.client_name)}</strong> cannot be approved yet.</p>
-  <p class="muted">1. Open the <strong>Postkey</strong> app on your phone and create or restore your wallet.<br>
-  2. Pair this server using your pairing QR code.<br>
-  3. Retry connecting <strong>${esc(client.client_name)}</strong> to approve access on your phone.</p>
-</div>
-</body>
-</html>`;
-      return new Response(unpairedHtml, {
-        status: 412,
-        headers: {
-          "content-type": "text/html; charset=utf-8",
-          "cache-control": "no-store",
-        },
-      });
-    }
-  }
-
-  const createResp = await stub.fetch("http://do/internal/oauth/consents", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      client_id: client.client_id,
-      client_name: client.client_name,
-      redirect_uri: redirectUri,
-      scopes,
-      code_challenge: codeChallenge,
-      code_challenge_method: "S256",
-      state,
-    }),
-  });
-  if (!createResp.ok) return createResp;
-
-  const consent = (await createResp.json()) as {
-    consent_id: string;
-    verification_code: string;
-    poll_secret: string;
-    status: string;
-    expires_at: number;
-    expires_in: number;
-  };
-
-  const pollCookie = `postkey_consent_poll=${encodeURIComponent(consent.poll_secret)}; HttpOnly; Secure; SameSite=Lax; Path=/oauth/authorize/poll; Max-Age=${consent.expires_in}`;
-
-  if (accept.includes("application/json")) {
-    return new Response(
-      JSON.stringify({
-        status: "PENDING_PHONE_APPROVAL",
-        consent_id: consent.consent_id,
-        verification_code: consent.verification_code,
-        poll_secret: consent.poll_secret,
-        client_name: client.client_name,
-        redirect_host: new URL(redirectUri).host,
-        scopes,
-        expires_at: consent.expires_at,
-        poll_url: `${url.origin}/oauth/authorize/poll?consent_id=${encodeURIComponent(consent.consent_id)}`,
-      }),
-      {
-        status: 202,
-        headers: {
-          "content-type": "application/json; charset=utf-8",
-          "cache-control": "no-store",
-          "set-cookie": pollCookie,
-        },
-      }
-    );
-  }
-
-  // Safe HTML waiting page — zero inline JS (strict CSP), auto-refreshes to /oauth/authorize/poll every 3s via <meta refresh>
-  const html = renderPendingConsentHtml({
-    consentId: consent.consent_id,
-    clientName: client.client_name,
-    redirectHost: new URL(redirectUri).host,
+  const created = await internalPost(env, "links/create", {
+    client_id: client.client_id,
+    client_name: client.client_name,
+    redirect_uri: redirectUri,
     scopes,
-    verificationCode: consent.verification_code,
+    code_challenge: codeChallenge,
+    code_challenge_method: "S256",
+    state,
   });
+  if (!created.ok) return created;
 
-  return new Response(html, {
-    status: 200,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-      "set-cookie": pollCookie,
-    },
-  });
+  const { poll_secret, ...link } = await created.json<LinkSession & { poll_secret: string }>();
+  const ttl = Math.max(0, link.expires_at - Math.floor(Date.now() / 1000));
+  const headers = {
+    "set-cookie": `${pollCookieName(link.consent_id)}=${encodeURIComponent(poll_secret)}; HttpOnly; Secure; SameSite=Lax; Path=/oauth/authorize/poll; Max-Age=${ttl}`,
+  };
+  const wantsJson = request.headers.get("accept")?.includes("application/json");
+  const pollPath = `/oauth/authorize/poll?consent_id=${encodeURIComponent(link.consent_id)}`;
+  // On a browser navigation, move to the stable polling URL *before* the
+  // first QR is displayed. Reloading or resuming the tab must not submit
+  // another authorization request or replace a code the phone just scanned.
+  // API clients that render the response body themselves still get the QR.
+  if (!wantsJson && request.headers.get("sec-fetch-mode") === "navigate") {
+    return new Response(null, {
+      status: 303,
+      headers: { ...headers, "cache-control": "no-store", location: pollPath },
+    });
+  }
+  const pairing = linkQR(env, url.origin, link);
+  if (wantsJson) {
+    return json({
+      status: "PENDING_PHONE_APPROVAL",
+      consent_id: link.consent_id,
+      verification_code: link.verification_code,
+      poll_secret,
+      pairing,
+      client_name: link.client_name,
+      redirect_host: new URL(link.redirect_uri).host,
+      scopes: link.scopes,
+      expires_at: link.expires_at,
+      poll_url: url.origin + pollPath,
+    }, 202, headers);
+  }
+  return html(renderLink(link, pairing), 200, headers);
 }
 
-function escapeHtml(s: string): string {
-  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+function renderLink(link: LinkSession, pairing: ReturnType<typeof linkQR>, paused = false): string {
+  return linkPage(
+    appIdentity(link.client_id, link.client_name, link.redirect_uri),
+    link.consent_id, link.verification_code, link.scopes, JSON.stringify(pairing), link.expires_at, paused
+  );
 }
 
-function renderPendingConsentHtml(params: {
-  consentId: string;
-  clientName: string;
-  redirectHost: string;
-  scopes: string[];
-  verificationCode: string;
-}): string {
-  const pollPath = `/oauth/authorize/poll?consent_id=${encodeURIComponent(params.consentId)}`;
-  return `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="3;url=${escapeHtml(pollPath)}">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'self'">
-<title>Postkey — Approve Agent Access on Your Phone</title>
-<style>body{font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#111} .box{border:1px solid #ddd;border-radius:12px;padding:20px} .code{font-family:monospace;font-size:20px;font-weight:700;padding:10px;background:#f5f5f5;border-radius:8px;display:inline-block} ul{padding-left:20px} .btn{display:inline-block;margin-top:8px;padding:10px 16px;background:#111;color:#fff;text-decoration:none;border-radius:8px;font-weight:600}</style>
-</head>
-<body>
-<div class="box">
-  <h2>Approve Agent Access on Your Phone</h2>
-  <p>Open the <strong>Postkey</strong> mobile app on your paired phone to review and approve or deny this OAuth authorization request. This page checks automatically every 3 seconds.</p>
-  <p><strong>Client:</strong> ${escapeHtml(params.clientName)}<br>
-     <strong>Redirect host:</strong> ${escapeHtml(params.redirectHost)}</p>
-  <p><strong>Requested scopes:</strong></p>
-  <ul>${params.scopes.map((s) => `<li><code>${escapeHtml(s)}</code></li>`).join("")}</ul>
-  <p><strong>Request code:</strong> <span class="code">${escapeHtml(params.verificationCode)}</span></p>
-  <p><a class="btn" href="${escapeHtml(pollPath)}">Check phone approval status &amp; continue</a></p>
-</div>
-</body>
-</html>`;
+// Each QR gets its own browser session. Preserve the original cookie for
+// in-flight con_ requests created before per-wallet routing was enabled.
+function pollCookieName(consentId: string): string {
+  return consentId.startsWith("lnk_") ? `postkey_consent_poll_${consentId}` : "postkey_consent_poll";
 }
 
-function extractPollSecret(request: Request): string {
+function extractPollSecret(request: Request, consentId: string): string {
   const headerSecret = (request.headers.get("x-postkey-consent-poll") ?? "").trim();
   if (headerSecret) return headerSecret;
+  const cookieName = pollCookieName(consentId);
   const cookieHeader = request.headers.get("cookie") ?? "";
   for (const part of cookieHeader.split(";")) {
     const [k, ...rest] = part.trim().split("=");
-    if (k === "postkey_consent_poll" && rest.length > 0) {
+    if (k === cookieName && rest.length > 0) {
       try {
         return decodeURIComponent(rest.join("="));
       } catch {
@@ -552,12 +512,16 @@ function extractPollSecret(request: Request): string {
  * (NEVER reading plaintext codes from eventually-consistent `OAUTH_KV`!).
  */
 export async function handleOAuthAuthorizePoll(request: Request, env: Env): Promise<Response> {
+  return browserAuthorization(request, () => poll(request, env));
+}
+
+async function poll(request: Request, env: Env): Promise<Response> {
   const url = new URL(request.url);
   const consentId = url.searchParams.get("consent_id") ?? "";
   if (!consentId) {
     throw new PostkeyError(400, "INVALID_REQUEST", "consent_id is required");
   }
-  const pollSecret = extractPollSecret(request);
+  const pollSecret = extractPollSecret(request, consentId);
   if (!pollSecret) {
     throw new PostkeyError(
       401,
@@ -566,14 +530,40 @@ export async function handleOAuthAuthorizePoll(request: Request, env: Env): Prom
     );
   }
 
-  const stub = getCoordinatorStub(env);
+  const proof = {
+    consent_id: consentId,
+    poll_secret_hash: bytesToHex(sha256(utf8ToBytes(pollSecret))),
+  };
+  const wantsJson = request.headers.get("accept")?.includes("application/json");
+  const paused = url.searchParams.get("paused") === "1";
+  let wallet = env;
+  let expiresAt: number | undefined;
+  if (consentId.startsWith("lnk_")) {
+    // Only the session's own authenticated lookup can select the wallet.
+    const lookup = await internalPost(env, "links/lookup", proof);
+    if (!lookup.ok) return lookup;
+    const link = await lookup.json<LinkSession>();
+    expiresAt = link.expires_at;
+    if (!link.wallet_route || !link.ready) {
+      if (wantsJson) {
+        return json({ consent_id: consentId, status: "PENDING", verification_code: link.verification_code }, 202);
+      }
+      // Remove the QR immediately when a phone claims it, even while the
+      // wallet coordinator is still preparing the request.
+      if (!link.wallet_route) return html(renderLink(link, linkQR(env, url.origin, link), paused));
+      return html(pendingPage(
+        appIdentity(link.client_id, link.client_name, link.redirect_uri),
+        consentId, link.verification_code, link.scopes, paused, true, expiresAt
+      ));
+    }
+    wallet = withWallet(env, link.wallet_route);
+  }
+
+  const stub = getCoordinatorStub(wallet);
   const resp = await stub.fetch("http://do/internal/oauth/consents/claim", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      consent_id: consentId,
-      poll_secret_hash: bytesToHex(sha256(utf8ToBytes(pollSecret))),
-    }),
+    body: JSON.stringify(proof),
   });
   if (!resp.ok) return resp;
 
@@ -581,15 +571,16 @@ export async function handleOAuthAuthorizePoll(request: Request, env: Env): Prom
     consent_id: string;
     status: string;
     code?: string;
+    client_id?: string;
     client_name?: string;
-    scopes?: string[];
+    scopes?: AgentScope[];
     verification_code?: string;
     redirect_uri: string;
     state: string | null;
   };
 
   if (claim.status === "PENDING") {
-    if ((request.headers.get("accept") ?? "").includes("application/json")) {
+    if (wantsJson) {
       return json(
         {
           consent_id: consentId,
@@ -599,32 +590,16 @@ export async function handleOAuthAuthorizePoll(request: Request, env: Env): Prom
         202
       );
     }
-    let redirectHost = "";
-    try {
-      redirectHost = new URL(claim.redirect_uri).host;
-    } catch {
-      redirectHost = claim.redirect_uri;
-    }
-    const waitingHtml = renderPendingConsentHtml({
-      consentId,
-      clientName: claim.client_name ?? "Connected Agent",
-      redirectHost,
-      scopes: claim.scopes ?? [],
-      verificationCode: claim.verification_code ?? "—",
-    });
-    return new Response(waitingHtml, {
-      status: 200,
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-      },
-    });
+    return html(pendingPage(
+      appIdentity(claim.client_id, claim.client_name ?? "", claim.redirect_uri),
+      consentId, claim.verification_code ?? "—", claim.scopes ?? [], paused, false, expiresAt
+    ));
   }
   if (claim.status === "DENIED" || claim.status === "EXPIRED") {
     const redirect = new URL(claim.redirect_uri);
     redirect.searchParams.set("error", "access_denied");
     if (claim.state) redirect.searchParams.set("state", claim.state);
-    if ((request.headers.get("accept") ?? "").includes("application/json")) {
+    if (wantsJson) {
       return json({ status: claim.status, redirect_url: redirect.toString() }, 403);
     }
     return Response.redirect(redirect.toString(), 302);
@@ -634,7 +609,7 @@ export async function handleOAuthAuthorizePoll(request: Request, env: Env): Prom
     redirect.searchParams.set("code", claim.code);
     if (claim.state) redirect.searchParams.set("state", claim.state);
 
-    if ((request.headers.get("accept") ?? "").includes("application/json")) {
+    if (wantsJson) {
       return json({
         status: "APPROVED",
         code: claim.code,
@@ -645,32 +620,10 @@ export async function handleOAuthAuthorizePoll(request: Request, env: Env): Prom
     return Response.redirect(redirect.toString(), 302);
   }
 
-  if ((request.headers.get("accept") ?? "").includes("application/json")) {
+  if (wantsJson) {
     return json({ consent_id: consentId, status: claim.status }, 409);
   }
-  const doneHtml = `<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'">
-<title>Postkey — Authorization Complete</title>
-<style>body{font-family:system-ui,sans-serif;max-width:480px;margin:48px auto;padding:0 16px;color:#111} .box{border:1px solid #ddd;border-radius:12px;padding:20px}</style>
-</head>
-<body>
-<div class="box">
-  <h2>Authorization Already Completed</h2>
-  <p>This authorization request has already been finalized (<code>${escapeHtml(claim.status)}</code>). You can close this tab and return to your AI app.</p>
-</div>
-</body>
-</html>`;
-  return new Response(doneHtml, {
-    status: 200,
-    headers: {
-      "content-type": "text/html; charset=utf-8",
-      "cache-control": "no-store",
-    },
-  });
+  return html(resultPage("Request complete", "You can close this page and return to your app."));
 }
 
 function extractBasicAuthClientId(request: Request): string {
@@ -758,14 +711,15 @@ export async function handleOAuthToken(request: Request, env: Env): Promise<Resp
 
   const clientId = params["client_id"] || extractBasicAuthClientId(request);
   const grantType = params["grant_type"] ?? "";
-  const stub = getCoordinatorStub(env);
 
   if (grantType === "authorization_code") {
+    const code = params["code"] ?? "";
+    const stub = getCoordinatorStub(routeToken(env, code));
     const resp = await stub.fetch("http://do/internal/oauth/token/exchange-code", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        code: params["code"] ?? "",
+        code,
         code_verifier: params["code_verifier"] ?? "",
         client_id: clientId,
         redirect_uri: params["redirect_uri"] ?? "",
@@ -775,11 +729,13 @@ export async function handleOAuthToken(request: Request, env: Env): Promise<Resp
   }
 
   if (grantType === "refresh_token") {
+    const refreshToken = params["refresh_token"] ?? "";
+    const stub = getCoordinatorStub(routeToken(env, refreshToken));
     const resp = await stub.fetch("http://do/internal/oauth/token/refresh", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
-        refresh_token: params["refresh_token"] ?? "",
+        refresh_token: refreshToken,
         client_id: clientId,
       }),
     });
@@ -809,7 +765,7 @@ export async function handleOAuthRevoke(request: Request, env: Env): Promise<Res
   }
 
   const tokenHash = bytesToHex(sha256(utf8ToBytes(token)));
-  const stub = getCoordinatorStub(env);
+  const stub = getCoordinatorStub(routeToken(env, token));
   return stub.fetch("http://do/internal/oauth/token/revoke", {
     method: "POST",
     headers: { "content-type": "application/json" },

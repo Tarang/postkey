@@ -23,9 +23,6 @@ public final class RecoveryKitService: Sendable {
     public func createStandardPocketAndRecoveryKit(passphrase: String) throws -> (PocketConfiguration, GeneratedPocketResult) {
         let generated = try coreBridge.generateEoaPocketWithRecoveryKit(passphrase: passphrase)
 
-        // Generate fresh SE ECIES wrapping keypair (`biometryCurrentSet`)
-        try spendingStore.createStandardPocketWrappingKey()
-
         // Generate 32-byte ephemeral KEK, seal Rust vault, wrap KEK with SE ECIES, wipe KEK immediately!
         var rawKek = Data(count: 32)
         let rc = rawKek.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
@@ -35,8 +32,7 @@ public final class RecoveryKitService: Sendable {
         defer { SecureMemory.zeroize(&rawKek) }
 
         let sealedVaultBlob = try coreBridge.sealSpendingKey(generated.handle, wrappingKey32: rawKek)
-        let wrappedKek = try spendingStore.wrapVaultKeyWithSecureEnclave(rawKek)
-        try spendingStore.storeSealedStandardVaultBlob(sealedVaultBlob, wrappedKek: wrappedKek)
+        let generation = try spendingStore.stageStandardVault(sealedVaultBlob, rawKek32: rawKek)
 
         let config = PocketConfiguration(
             pocketMode: .standardEOA,
@@ -45,6 +41,7 @@ public final class RecoveryKitService: Sendable {
             ledgerBackupOwnerAddress: nil,
             smartAccountFactoryAddress: nil,
             smartAccountSaltHex: nil,
+            standardVaultID: generation,
             isBackupVerified: false, // Explicitly FALSE until mandatory restore test passes!
             createdAt: Date()
         )
@@ -74,8 +71,13 @@ public final class RecoveryKitService: Sendable {
     ) throws -> PocketConfiguration {
         let handle = try coreBridge.restoreEoaPocketFromRecoveryKit(kitJson: kitJson, passphrase: passphrase)
 
-        // Bind restored pocket to a fresh Secure Enclave `biometryCurrentSet` keypair
-        try spendingStore.createStandardPocketWrappingKey()
+        return try stageRestoredAccount(handle)
+    }
+
+    // Only a confirmed public address can enter the same staged save flow
+    // that handles a decrypted backup. No mnemonic is saved to the policy.
+    func stageRestoredAccount(_ handle: OpaqueSpendingKeyHandle) throws -> PocketConfiguration {
+        guard handle.pocketMode == .standardEOA else { throw WalletCommitError.walletChanged }
         var rawKek = Data(count: 32)
         let rc = rawKek.withUnsafeMutableBytes { SecRandomCopyBytes(kSecRandomDefault, 32, $0.baseAddress!) }
         guard rc == errSecSuccess else {
@@ -84,8 +86,7 @@ public final class RecoveryKitService: Sendable {
         defer { SecureMemory.zeroize(&rawKek) }
 
         let sealedBlob = try coreBridge.sealSpendingKey(handle, wrappingKey32: rawKek)
-        let wrappedKek = try spendingStore.wrapVaultKeyWithSecureEnclave(rawKek)
-        try spendingStore.storeSealedStandardVaultBlob(sealedBlob, wrappedKek: wrappedKek)
+        let generation = try spendingStore.stageStandardVault(sealedBlob, rawKek32: rawKek)
 
         return PocketConfiguration(
             pocketMode: .standardEOA,
@@ -94,6 +95,7 @@ public final class RecoveryKitService: Sendable {
             ledgerBackupOwnerAddress: nil,
             smartAccountFactoryAddress: nil,
             smartAccountSaltHex: nil,
+            standardVaultID: generation,
             isBackupVerified: true,
             createdAt: Date()
         )
@@ -114,5 +116,60 @@ public final class RecoveryKitService: Sendable {
 
         let handle = try coreBridge.unsealSpendingKey(sealedBlob: sealedBlob, wrappingKey32: rawKek)
         return try coreBridge.exportRecoveryKit(handle: handle, passphrase: passphrase)
+    }
+}
+
+enum WalletCommitError: LocalizedError {
+    case walletChanged, storageUnavailable, duplicate(String), addInstead
+
+    var errorDescription: String? {
+        switch self {
+        case .addInstead:
+            return "This is a different account. Tap your wallet name, then Add wallet to open it alongside your current one."
+        case .duplicate(let name):
+            return "This account is already saved as “\(name)”. Open it in Wallets instead."
+        case .walletChanged:
+            return "The wallet changed or a payment is in progress. Finish that action and try again."
+        case .storageUnavailable:
+            return "The new wallet couldn’t be saved. Your previous setup is unchanged. Check available storage and try again."
+        }
+    }
+}
+
+extension AppContainer {
+    /// The atomic policy file selects the active Keychain generation at startup.
+    /// Before that commit, only staged records may be deleted. Afterwards the
+    /// stored selection survives interruption even before in-memory selection.
+    @discardableResult
+    func commitStandardWallet(_ next: PocketConfiguration, replacing previous: PocketConfiguration?) throws -> Bool {
+        guard let generation = next.standardVaultID, generation != policyStore.pocketConfig?.standardVaultID else {
+            throw WalletCommitError.walletChanged
+        }
+        guard !Task.isCancelled, isSelectedWallet, !isProcessingApproval, policyStore.pocketConfig == previous,
+              previous?.pocketMode != .smartAccountP256, next.pocketMode == .standardEOA else {
+            spendingStore.removeStandardVault(generation)
+            throw WalletCommitError.walletChanged
+        }
+        if let duplicate = policyStore.otherWalletName?(next.pocketAddress) {
+            spendingStore.removeStandardVault(generation)
+            throw WalletCommitError.duplicate(duplicate)
+        }
+        if let previous, previous.isBackupVerified,
+           previous.pocketAddress.lowercased() != next.pocketAddress.lowercased() {
+            spendingStore.removeStandardVault(generation)
+            throw WalletCommitError.addInstead
+        }
+        let changed: Bool
+        do {
+            changed = try policyStore.saveStandardWallet(next)
+        } catch {
+            spendingStore.removeStandardVault(generation)
+            throw WalletCommitError.storageUnavailable
+        }
+        spendingStore.selectStandardVault(generation)
+        if let previous {
+            spendingStore.removeStandardVault(previous.standardVaultID)
+        }
+        return changed
     }
 }

@@ -156,6 +156,12 @@ public final class AuthorizationLogStore {
         return true
     }
 
+    /// A different wallet has a separate online sequence. Keep the local
+    /// history intact without comparing unrelated coordinator event heads.
+    func resetWorkerHeadForWalletChange() {
+        workerHeadStatus = nil
+    }
+
     public func exportReceiptsJSON() throws -> String {
         struct ExportBundle: Codable {
             let format: String

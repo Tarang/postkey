@@ -4,25 +4,53 @@ import Observation
 public enum OnboardingStep: Equatable, Sendable {
     case welcome
     case setupStandardPassword
-    case setupSmartWallet
     case saveAndVerifyBackup
+}
+
+/// Local input checks for setup. Only the core can authenticate a backup.
+enum BackupInput {
+    static let recoveryWordsHint = "This looks like a wallet recovery phrase. Postkey creates a separate wallet. Choose a new password instead."
+
+    static func looksLikeRecoveryWords(_ value: String) -> Bool {
+        let words = value.split(maxSplits: 24) { $0.isWhitespace || $0 == "," || $0 == "、" }
+        return [12, 15, 18, 21, 24].contains(words.count)
+            && words.allSatisfy { $0.allSatisfy(\.isLetter) }
+    }
+
+    /// Only for new passwords. An older backup must open with its original password.
+    static func newPasswordIssue(_ value: String) -> String? {
+        if looksLikeRecoveryWords(value) { return recoveryWordsHint }
+        guard value.count >= 12, value.contains(where: { !$0.isWhitespace }) else {
+            return "Choose a backup password with at least 12 characters."
+        }
+        return nil
+    }
+
+    static func kitIssue(_ text: String) -> String? {
+        guard text.utf8.count <= SafeBackupFileReader.maxBackupBytes else {
+            return "This backup is too large. Choose the file you saved in Postkey."
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
+              json["format"] as? String == "postkey-recovery/v1",
+              json["kdf"] as? String == "argon2id",
+              let ciphertext = (json["ciphertext_b64u"] ?? json["ciphertext"]) as? String,
+              !ciphertext.isEmpty else {
+            return "Choose a Postkey backup file or its encrypted text. For recovery words, use Import recovery phrase in wallet setup."
+        }
+        return nil
+    }
 }
 
 @MainActor
 @Observable
 public final class OnboardingViewModel {
     public var step: OnboardingStep = .welcome
-    public var selectedMode: PocketMode = .standardEOA
     public var recoveryPassphrase: String = ""
     public var confirmPassphrase: String = ""
     public var generatedRecoveryKitJson: String?
     public var verificationPrompt: String?
     public var verificationReentryPassphrase: String = ""
     public var hasSavedBackupFile: Bool = false
-
-    // Smart Wallet (Secure Enclave + Ledger backup) configuration — explicitly entered (never silent placeholder!)
-    public var ledgerBackupOwnerAddress: String = ""
-    public var smartAccountFactoryAddress: String = ""
 
     // Offline restore flow
     public var restoreKitJson: String = ""
@@ -33,7 +61,7 @@ public final class OnboardingViewModel {
     public var errorMessage: String?
     public var isBusy: Bool = false
 
-    private let container: AppContainer
+    let container: AppContainer
 
     public init(container: AppContainer) {
         self.container = container
@@ -51,24 +79,10 @@ public final class OnboardingViewModel {
         container.policyStore.pocketConfig?.pocketAddress
     }
 
-    public var passwordStrengthLabel: String {
-        let len = recoveryPassphrase.count
-        if len == 0 { return "At least 12 characters" }
-        if len < 12 { return "\(12 - len) more character\(12 - len == 1 ? "" : "s") needed" }
-        let hasUpper = recoveryPassphrase.contains { $0.isUppercase }
-        let hasDigitOrSymbol = recoveryPassphrase.contains { $0.isNumber || !$0.isLetter }
-        if len >= 16 && hasUpper && hasDigitOrSymbol { return "Strong password" }
-        return "Good password"
-    }
-
-    public var passwordStrengthProgress: Double {
-        min(Double(recoveryPassphrase.count) / 16.0, 1.0)
-    }
-
     public func proceedFromWelcome() {
         errorMessage = nil
         statusMessage = nil
-        step = selectedMode == .standardEOA ? .setupStandardPassword : .setupSmartWallet
+        step = .setupStandardPassword
     }
 
     public func goBack() {
@@ -77,7 +91,7 @@ public final class OnboardingViewModel {
         switch step {
         case .welcome:
             break
-        case .setupStandardPassword, .setupSmartWallet:
+        case .setupStandardPassword:
             recoveryPassphrase = ""
             confirmPassphrase = ""
             step = .welcome
@@ -91,7 +105,17 @@ public final class OnboardingViewModel {
     public func resetUnverifiedWalletAndGoBack() {
         errorMessage = nil
         statusMessage = nil
-        container.policyStore.clearUnverifiedPocket()
+        let pendingID = container.policyStore.pocketConfig?.standardVaultID
+        do {
+            try container.policyStore.clearUnverifiedStandardPocket()
+        } catch {
+            errorMessage = "Couldn’t remove the unfinished wallet. Your setup is unchanged."
+            return
+        }
+        if let pendingID {
+            container.spendingStore.selectStandardVault(nil)
+            container.spendingStore.removeStandardVault(pendingID)
+        }
         generatedRecoveryKitJson = nil
         verificationPrompt = nil
         verificationReentryPassphrase = ""
@@ -101,12 +125,17 @@ public final class OnboardingViewModel {
 
     /// Runs 64 MiB Argon2id keygen + Recovery Kit sealing off `@MainActor` so the UI stays responsive.
     public func createStandardPocket() async {
+        guard !isBusy, container.policyStore.pocketConfig == nil else { return }
         errorMessage = nil
         statusMessage = nil
         let passphrase = recoveryPassphrase
         let confirm = confirmPassphrase
-        guard passphrase.count >= 12 else {
-            errorMessage = "Please choose a backup password of at least 12 characters."
+        if let issue = BackupInput.newPasswordIssue(passphrase) {
+            if BackupInput.looksLikeRecoveryWords(passphrase) {
+                recoveryPassphrase = ""
+                confirmPassphrase = ""
+            }
+            errorMessage = issue
             return
         }
         guard passphrase == confirm else {
@@ -122,7 +151,7 @@ public final class OnboardingViewModel {
             let (config, generated) = try await Task.detached(priority: .userInitiated) {
                 try service.createStandardPocketAndRecoveryKit(passphrase: passphrase)
             }.value
-            container.policyStore.savePocketConfiguration(config)
+            try container.commitStandardWallet(config, replacing: nil)
             container.biometricRecovery.recordCurrentBiometryDomainState()
             generatedRecoveryKitJson = generated.recoveryKitJson
             verificationPrompt = generated.verificationPrompt
@@ -142,9 +171,10 @@ public final class OnboardingViewModel {
 
     /// Re-exports an encrypted backup kit off `@MainActor` if the app was force-quit during Step 3.
     public func regenerateUnverifiedBackupWithFaceID(passphrase: String) async {
+        guard !isBusy else { return }
         errorMessage = nil
-        guard passphrase.count >= 12 else {
-            errorMessage = "Enter a backup password of at least 12 characters."
+        if let issue = BackupInput.newPasswordIssue(passphrase) {
+            errorMessage = issue
             return
         }
         isBusy = true
@@ -164,14 +194,19 @@ public final class OnboardingViewModel {
     /// Mandatory backup save + decryption verification gate BEFORE Receive/Deposit QR is ever unlocked!
     /// Requires `hasSavedBackupFile` (or an explicitly imported saved file) so the user cannot skip saving `.postkey`.
     public func verifyBackupBeforeFunding(overrideKitJson: String? = nil) async {
+        guard !isBusy else { return }
         errorMessage = nil
         guard hasSavedBackupFile || overrideKitJson != nil else {
-            errorMessage = "Please save your backup file first (Step 1) before confirming your password."
+            errorMessage = "Save your backup before confirming your password."
             return
         }
         guard let config = container.policyStore.pocketConfig,
               let kitJson = overrideKitJson ?? generatedRecoveryKitJson else {
             errorMessage = "Save or re-export your backup file first, then confirm your password."
+            return
+        }
+        if let issue = BackupInput.kitIssue(kitJson) {
+            errorMessage = issue
             return
         }
         let enteredPassphrase = verificationReentryPassphrase
@@ -195,7 +230,7 @@ public final class OnboardingViewModel {
             }.value
             verificationReentryPassphrase = ""
             if ok {
-                container.policyStore.markBackupVerified()
+                try container.policyStore.markStandardBackupVerified(expectedAddr)
                 // Purge plaintext backup kit from view-model memory once verified!
                 generatedRecoveryKitJson = nil
                 verificationPrompt = nil
@@ -212,72 +247,18 @@ public final class OnboardingViewModel {
         }
     }
 
-    /// Creates Smart Wallet (hardware Secure Enclave key + Ledger offline backup owner).
-    public func createSmartPocket() {
-        errorMessage = nil
-        statusMessage = nil
-        guard let checksumBackup = AddressFormatting.toChecksumAddress(ledgerBackupOwnerAddress),
-              AddressFormatting.hasValidChecksum(ledgerBackupOwnerAddress) else {
-            errorMessage = "Enter a valid 0x Ethereum address for your Ledger backup wallet."
-            return
-        }
-        guard let checksumFactory = AddressFormatting.toChecksumAddress(smartAccountFactoryAddress),
-              AddressFormatting.hasValidChecksum(smartAccountFactoryAddress) else {
-            errorMessage = "Enter a valid 0x Account Factory contract address."
-            return
-        }
-
-        isBusy = true
-        defer { isBusy = false }
-
-        do {
-            let pubKeyRaw64 = try container.spendingStore.createSmartPocketP256Key()
-            let pubKeyHex = WireEncoding.dataToHex(pubKeyRaw64)
-            let saltHex = "0x" + String(repeating: "0", count: 64)
-            let counterfactualAddress = try container.coreBridge.computeSmartAccountAddress(
-                p256PubKeyRaw64Hex: pubKeyHex,
-                backupOwnerAddress: checksumBackup,
-                factoryAddress: checksumFactory,
-                saltHex: saltHex,
-                recoveryDelay: 0,
-                initCodeHashHex: nil
-            )
-
-            let config = PocketConfiguration(
-                pocketMode: .smartAccountP256,
-                pocketAddress: counterfactualAddress,
-                smartAccountP256PubKeyHex: pubKeyHex,
-                ledgerBackupOwnerAddress: checksumBackup,
-                smartAccountFactoryAddress: checksumFactory,
-                smartAccountSaltHex: saltHex,
-                isBackupVerified: true, // Ledger offline hardware owner explicitly configured!
-                createdAt: Date()
-            )
-            container.policyStore.savePocketConfiguration(config)
-            container.biometricRecovery.recordCurrentBiometryDomainState()
-
-            try? container.policyStore.addAddressBookEntry(
-                AddressBookEntry(
-                    label: "Ledger Vault",
-                    address: checksumBackup,
-                    isExternalVault: true,
-                    notes: "Smart Wallet Backup Owner"
-                )
-            )
-            container.authLog.append(
-                eventType: "SMART_POCKET_CREATED",
-                summary: "Created Smart Wallet \(counterfactualAddress) with Ledger backup \(checksumBackup)"
-            )
-            statusMessage = "Smart Wallet is ready."
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
     public func loadBackupFileForRestore(url: URL) {
         errorMessage = nil
+        restoreKitJson = ""
+        restorePassphrase = ""
+        restoreFileName = nil
         do {
-            restoreKitJson = try SafeBackupFileReader.readUtf8File(url: url)
+            let text = try SafeBackupFileReader.readUtf8File(url: url)
+            if let issue = BackupInput.kitIssue(text) {
+                errorMessage = issue
+                return
+            }
+            restoreKitJson = text
             restoreFileName = url.lastPathComponent
         } catch {
             errorMessage = error.localizedDescription
@@ -286,12 +267,17 @@ public final class OnboardingViewModel {
 
     /// Runs 64 MiB Argon2id offline restore off `@MainActor` so the UI never freezes.
     public func restoreOfflineFromKit() async {
+        guard !isBusy else { return }
+        let previous = container.policyStore.pocketConfig
         errorMessage = nil
         statusMessage = nil
         let kit = restoreKitJson
         let passphrase = restorePassphrase
-        guard !kit.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            errorMessage = "Choose your Postkey backup file (or paste backup text under Advanced) first."
+        if let issue = BackupInput.kitIssue(kit) {
+            errorMessage = issue
+            restoreKitJson = ""
+            restorePassphrase = ""
+            restoreFileName = nil
             return
         }
         guard !passphrase.isEmpty else {
@@ -306,16 +292,18 @@ public final class OnboardingViewModel {
             let config = try await Task.detached(priority: .userInitiated) {
                 try service.restoreOfflineFromRecoveryKit(kitJson: kit, passphrase: passphrase)
             }.value
-            container.policyStore.savePocketConfiguration(config)
+            try container.commitStandardWallet(config, replacing: previous)
             container.biometricRecovery.markRecoveredWithFreshHardwareKey()
             restorePassphrase = ""
             restoreKitJson = ""
             restoreFileName = nil
             container.authLog.append(
                 eventType: "OFFLINE_RECOVERY_RESTORED",
-                summary: "Restored wallet \(config.pocketAddress) offline and re-bound Face ID"
+                summary: "Restored wallet \(config.pocketAddress) offline and updated biometric protection"
             )
-            statusMessage = "Wallet restored and locked with Face ID."
+            statusMessage = "Wallet restored and locked with \(container.biometricRecovery.biometryDisplayName)."
+        } catch let error as WalletCommitError {
+            errorMessage = error.localizedDescription
         } catch {
             errorMessage = "Couldn't unlock that backup file. Double-check your backup password and try again."
         }

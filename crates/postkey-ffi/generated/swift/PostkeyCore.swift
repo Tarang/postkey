@@ -2296,6 +2296,17 @@ public func generateEoaPocketWithRecoveryKit(passphrase: String)throws  -> Gener
     )
 })
 }
+/**
+ * Import only the explicitly selected EVM account. The first account is index zero.
+ */
+public func importEoaAccount(mnemonic: String, accountIndex: UInt32)throws  -> SpendingKeyHandle {
+    return try  FfiConverterTypeSpendingKeyHandle.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
+    uniffi_postkey_ffi_fn_func_import_eoa_account(
+        FfiConverterString.lower(mnemonic),
+        FfiConverterUInt32.lower(accountIndex),$0
+    )
+})
+}
 public func restoreEoaPocketFromRecoveryKit(kitJson: String, passphrase: String)throws  -> SpendingKeyHandle {
     return try  FfiConverterTypeSpendingKeyHandle.lift(try rustCallWithError(FfiConverterTypeFfiError.lift) {
     uniffi_postkey_ffi_fn_func_restore_eoa_pocket_from_recovery_kit(
@@ -2425,6 +2436,9 @@ private var initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_postkey_ffi_checksum_func_generate_eoa_pocket_with_recovery_kit() != 64595) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_postkey_ffi_checksum_func_import_eoa_account() != 2984) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_postkey_ffi_checksum_func_restore_eoa_pocket_from_recovery_kit() != 60618) {

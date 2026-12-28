@@ -1,476 +1,415 @@
 import SwiftUI
 import UIKit
 
-/// Tab 1: Home Dashboard — merges Pending Approvals, Setup Checklist, Phone-Only Wallet Card
-/// (Receive QR + Address Book), and Instant Offline Freeze into one clean dark adaptive page.
 public struct HomeDashboardView: View {
     @Bindable public var inboxVM: ApprovalInboxViewModel
     @Bindable public var oauthVM: OAuthConsentViewModel
     @Bindable public var freezeVM: PanicFreezeViewModel
     public let container: AppContainer
     @Binding public var selectedTab: PostkeyTab
+    @Environment(\.ledgerProfile) private var profiles
+    private enum WalletSheet: Int, Identifiable {
+        case manage, add
+        var id: Int { rawValue }
+    }
+    @State private var walletSheet: WalletSheet?
+    @State private var scanning = false
+    @State private var refreshing = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
 
-    @State private var copiedAddress: Bool = false
+    private var hasRequests: Bool {
+        !inboxVM.visibleApprovals.isEmpty || !inboxVM.rejectedDecodeItems.isEmpty || !oauthVM.pendingConsents.isEmpty
+    }
 
     public var body: some View {
         NavigationStack {
-            AdaptivePageContainer(spacing: 16) {
-                if container.policyStore.isLocallyFrozen {
-                    NavigationLink {
-                        PanicFreezeView(viewModel: freezeVM)
-                    } label: {
-                        PostkeyBanner(
-                            .error,
-                            title: "Wallet Frozen",
-                            message: "All approvals are blocked offline on this iPhone. Tap to manage or unfreeze."
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if container.biometricRecovery.isSigningBlockedByBiometry,
-                   let mode = container.policyStore.pocketConfig?.pocketMode {
-                    PostkeyBanner(
-                        .warning,
-                        title: container.biometricRecovery.plainBannerTitle,
-                        message: container.biometricRecovery.plainRecoveryGuidance(for: mode)
-                    )
-                }
-
-                // 1. Pending Approvals right at the top when any request is waiting!
-                if !inboxVM.visibleApprovals.isEmpty || !inboxVM.rejectedDecodeItems.isEmpty {
-                    pendingApprovalsSection
-                }
-
-                // 2. Setup Checklist until server is paired & at least 1 active AI agent connected
-                if container.policyStore.pairedWorker == nil || oauthVM.activeConnectedAgents.isEmpty {
-                    setupChecklistCard
-                }
-
-                // 3. Phone-Only Wallet Card (Receive QR + Copy + Address Book)
+            AdaptiveColumns {
+                header
                 if let pocket = container.policyStore.pocketConfig {
-                    walletHeroCard(pocket: pocket)
+                    WalletPresentation { wide in
+                        if wide {
+                            WalletFace(pocket: pocket, name: activeName, change: { walletSheet = .manage })
+                        } else {
+                            identity(pocket)
+                        }
+                    }
+                    shortcuts
                 }
-
-                // 4. Waiting / Sync Status when no pending approvals
-                if inboxVM.visibleApprovals.isEmpty {
-                    emptyInboxCard
+                WalletPresentation { wide in
+                    if !wide || hasRequests || freezeVM.isLocallyFrozen { notices }
+                    if wide, let profiles {
+                        walletList(profiles)
+                    } else if hasRequests || oauthVM.isServerPaired {
+                        inbox
+                    }
                 }
-
-                // 5. Quick Actions (Freeze Wallet + Connect AI)
-                quickActionsRow
-
-                // 6. Collapsed muted requests if any
+            } detail: {
+                WalletPresentation { wide in
+                    if wide && hasRequests { inbox }
+                }
+                if let pocket = container.policyStore.pocketConfig {
+                    WalletAssetsView(pocket: pocket, preferences: container.policyStore.state.rpcPreferences)
+                        .id(pocket.pocketAddress)
+                }
+                WalletPresentation { wide in
+                    if wide && !hasRequests && !freezeVM.isLocallyFrozen { notices }
+                    if wide && !hasRequests && oauthVM.isServerPaired { inbox }
+                }
                 if !inboxVM.mutedApprovals.isEmpty {
-                    PostkeyCard {
-                        DisclosureGroup(
-                            "Muted Agent Requests (\(inboxVM.mutedApprovals.count))",
-                            isExpanded: $inboxVM.showMutedRequests
-                        ) {
-                            VStack(spacing: 10) {
-                                ForEach(inboxVM.mutedApprovals) { item in
-                                    Button {
-                                        inboxVM.selectedApproval = item
-                                    } label: {
-                                        approvalRowCard(item)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .padding(.top, 8)
-                        }
-                        .foregroundStyle(PostkeyTheme.textSecondary)
+                    DisclosureGroup("Muted requests (\(inboxVM.mutedApprovals.count))", isExpanded: $inboxVM.showMutedRequests) {
+                        ForEach(inboxVM.mutedApprovals) { request($0) }
                     }
+                    .font(.headline).padding(.vertical, 8)
                 }
-            }
-            .navigationTitle("Postkey")
-            .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .refreshable {
-                await inboxVM.refreshInbox()
-                await oauthVM.refreshTokens()
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Task {
-                            await inboxVM.refreshInbox()
-                            await oauthVM.refreshTokens()
-                        }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                    }
-                }
-            }
-            .sheet(item: $inboxVM.selectedApproval) { model in
-                ApprovalSheetView(
-                    viewModel: inboxVM,
-                    model: model,
-                    biometricRecovery: container.biometricRecovery,
-                    pocketMode: container.policyStore.pocketConfig?.pocketMode ?? .standardEOA
-                )
-            }
-            .task {
-                await oauthVM.refreshTokens()
-            }
-        }
-    }
-
-    // MARK: - Pending Approvals Section
-
-    private var pendingApprovalsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Needs Your Approval")
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Spacer()
-                if !inboxVM.visibleApprovals.isEmpty {
-                    PostkeyStatusBadge("\(inboxVM.visibleApprovals.count) Pending", color: PostkeyTheme.amber)
-                }
-            }
-
-            ForEach(inboxVM.visibleApprovals) { item in
-                Button {
-                    inboxVM.selectedApproval = item
-                } label: {
-                    approvalRowCard(item)
-                }
-                .buttonStyle(.plain)
-            }
-
-            ForEach(inboxVM.rejectedDecodeItems, id: \.approvalId) { blocked in
-                PostkeyBanner(
-                    .error,
-                    title: "Blocked unsafe request (\(blocked.requestCode))",
-                    message: blocked.reason
-                )
-            }
-        }
-    }
-
-    private func approvalRowCard(_ item: ClearSigningDisplayModel) -> some View {
-        PostkeyCard(
-            background: PostkeyTheme.surfaceElevated,
-            borderColor: item.policyDecision.isBlocked ? PostkeyTheme.coral.opacity(0.6) : PostkeyTheme.accent.opacity(0.6)
-        ) {
-            HStack {
-                Label(item.guaranteed.intent.actionTitle, systemImage: "arrow.up.right.circle.fill")
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Spacer()
-                Text(item.requestCode)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(PostkeyTheme.surface, in: RoundedRectangle(cornerRadius: 6))
-            }
-
-            Text("\(item.guaranteed.spendAmountDisplay) on \(item.guaranteed.chainName)")
-                .font(.title3.bold())
-                .foregroundStyle(PostkeyTheme.textPrimary)
-
-            HStack {
-                PostkeyAddressPill(item.guaranteed.recipientAddressChecksummed)
-                Spacer()
-                if item.policyDecision.isBlocked {
-                    PostkeyStatusBadge("Blocked", color: PostkeyTheme.coral)
-                } else if !item.estimated.warnings.isEmpty {
-                    PostkeyStatusBadge("\(item.estimated.warnings.count) check\(item.estimated.warnings.count == 1 ? "" : "s")", color: PostkeyTheme.amber)
+                if oauthVM.activeConnectedAgents.isEmpty && !hasRequests && oauthVM.errorMessage == nil {
+                    startHere
                 } else {
-                    HStack(spacing: 4) {
-                        Text("Review")
-                            .font(.caption.weight(.semibold))
-                        Image(systemName: "chevron.right")
-                            .font(.caption2)
-                    }
-                    .foregroundStyle(PostkeyTheme.cyan)
+                    appAccess
                 }
+            }
+            .toolbar(.hidden, for: .navigationBar)
+            .sheet(item: $walletSheet) { page in WalletSwitcherView(adding: page == .add) }
+            .refreshable { await refresh() }
+            .task(id: phase) {
+                if phase == .active { await oauthVM.refreshTokens() }
+            }
+            .navigationDestination(isPresented: $scanning) {
+                PairingScannerView(viewModel: PairingViewModel(container: container, consents: oauthVM))
+            }
+            .fullScreenCover(item: $inboxVM.selectedApproval) { model in
+                ApprovalSheetView(viewModel: inboxVM, model: model, biometricRecovery: container.biometricRecovery,
+                                  pocketMode: container.policyStore.pocketConfig?.pocketMode ?? .standardEOA)
             }
         }
     }
 
-    // MARK: - Setup Checklist Card
-
-    private var setupChecklistCard: some View {
-        let isPaired = container.policyStore.pairedWorker != nil
-        let activeCount = oauthVM.activeConnectedAgents.count
-        let hasAgent = activeCount > 0
-
-        return PostkeyCard {
-            HStack {
-                Text("Get Started")
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Spacer()
-                let doneCount = 1 + (isPaired ? 1 : 0) + (hasAgent ? 1 : 0)
-                PostkeyStatusBadge("\(doneCount)/3 Done", color: PostkeyTheme.cyan)
-            }
-
-            checklistRow(
-                step: 1,
-                title: "Wallet ready",
-                subtitle: "Backed up and locked with Face ID",
-                isDone: true
-            )
-
-            Divider().overlay(PostkeyTheme.border)
-
-            if isPaired {
-                checklistRow(
-                    step: 2,
-                    title: "Server connected",
-                    subtitle: container.policyStore.pairedWorker?.workerURL.host ?? "Connected",
-                    isDone: true
-                )
-            } else {
-                NavigationLink {
-                    PairingScannerView(viewModel: PairingViewModel(container: container))
-                } label: {
-                    checklistActionRow(
-                        step: 2,
-                        title: "Connect your server",
-                        subtitle: "Scan the pairing QR code from your terminal"
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-
-            Divider().overlay(PostkeyTheme.border)
-
-            if hasAgent {
-                checklistRow(
-                    step: 3,
-                    title: "AI agent connected",
-                    subtitle: "\(activeCount) active agent\(activeCount == 1 ? "" : "s")",
-                    isDone: true
-                )
-            } else {
-                Button {
-                    selectedTab = .connectAI
-                } label: {
-                    checklistActionRow(
-                        step: 3,
-                        title: "Connect Grok, Claude, or CLI",
-                        subtitle: "Copy your MCP link and create an agent key"
-                    )
-                }
-                .buttonStyle(.plain)
-            }
+    private var header: some View {
+        HStack(spacing: 6) {
+            PostkeyWordmark()
+            Spacer(minLength: 0)
+            NavigationLink { AddressBookView(container: container) } label: {
+                headerIcon("person.2")
+            }.accessibilityLabel("Contacts")
+            NavigationLink { PanicFreezeView(viewModel: freezeVM) } label: {
+                headerIcon("snowflake")
+            }.accessibilityLabel(freezeVM.isLocallyFrozen ? "Manage wallet freeze" : "Freeze wallet")
         }
+        .buttonStyle(PostkeyPressStyle())
     }
 
-    private func checklistRow(step: Int, title: String, subtitle: String, isDone: Bool) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: isDone ? "checkmark.circle.fill" : "\(step).circle")
-                .font(.title3)
-                .foregroundStyle(isDone ? PostkeyTheme.emerald : PostkeyTheme.textMuted)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-            Spacer()
-        }
+    private func headerIcon(_ name: String) -> some View {
+        Image(systemName: name)
+            .font(.body.weight(.medium)).foregroundStyle(PostkeyTheme.textPrimary)
+            .frame(width: 44, height: 44)
+            .background(PostkeyTheme.surface, in: Circle())
+            .overlay(Circle().strokeBorder(PostkeyTheme.border, lineWidth: 0.7))
     }
 
-    private func checklistActionRow(step: Int, title: String, subtitle: String) -> some View {
-        HStack(spacing: 12) {
-            ZStack {
-                Circle()
-                    .fill(PostkeyTheme.accent.opacity(0.2))
-                    .frame(width: 26, height: 26)
-                Text("\(step)")
-                    .font(.caption.bold())
-                    .foregroundStyle(PostkeyTheme.cyan)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-            }
-            Spacer()
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(PostkeyTheme.cyan)
-        }
-    }
-
-    // MARK: - Wallet Hero Card
-
-    private func walletHeroCard(pocket: PocketConfiguration) -> some View {
-        PostkeyCard {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(pocket.pocketMode == .standardEOA ? "Standard Wallet" : "Smart Wallet")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(PostkeyTheme.cyan)
-                    Text("Your Agent Wallet")
-                        .font(.title3.bold())
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-                Spacer()
-                statusConnectionPill
-            }
-
-            HStack(spacing: 8) {
-                PostkeyAddressPill(pocket.pocketAddress)
-                Button {
-                    UIPasteboard.general.string = pocket.pocketAddress
-                    copiedAddress = true
-                    Task {
-                        try? await Task.sleep(for: .seconds(2))
-                        copiedAddress = false
-                    }
-                } label: {
-                    Label(copiedAddress ? "Copied" : "Copy", systemImage: copiedAddress ? "checkmark" : "doc.on.doc")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(copiedAddress ? PostkeyTheme.emerald : PostkeyTheme.cyan)
-                }
-                .buttonStyle(.plain)
-                Spacer()
-            }
-
-            HStack(spacing: 10) {
-                NavigationLink {
-                    ReceiveView(container: container)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "qrcode")
-                        Text("Receive")
-                            .fontWeight(.semibold)
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(PostkeyTheme.accent, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                NavigationLink {
-                    AddressBookView(container: container)
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "person.crop.rectangle.stack")
-                        Text("Contacts")
-                            .fontWeight(.semibold)
-                    }
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(PostkeyTheme.border, lineWidth: 1)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-
-            if let result = inboxVM.lastResultMessage {
-                PostkeyBanner(.success, title: result)
-            }
-            if let err = container.inboxService.lastSyncError {
-                PostkeyBanner(.warning, title: "Sync issue", message: err)
-            }
-        }
-    }
-
-    private var emptyInboxCard: some View {
-        PostkeyCard {
-            HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(PostkeyTheme.surfaceElevated)
-                        .frame(width: 44, height: 44)
-                    Image(systemName: "checkmark.shield.fill")
-                        .font(.title3)
-                        .foregroundStyle(PostkeyTheme.emerald)
-                }
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("No pending approvals")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                    Text("When an AI agent proposes a transfer or swap, it will appear right here for Face ID review.")
-                        .font(.caption)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                }
-                Spacer(minLength: 0)
-            }
-        }
-    }
-
-    private var quickActionsRow: some View {
-        HStack(spacing: 12) {
+    @ViewBuilder private var notices: some View {
+        if freezeVM.isLocallyFrozen {
             NavigationLink {
                 PanicFreezeView(viewModel: freezeVM)
             } label: {
-                PostkeyCard(
-                    background: container.policyStore.isLocallyFrozen ? PostkeyTheme.coral.opacity(0.18) : PostkeyTheme.surface,
-                    borderColor: container.policyStore.isLocallyFrozen ? PostkeyTheme.coral : PostkeyTheme.border,
-                    padding: 14
-                ) {
-                    Image(systemName: "snowflake")
-                        .font(.title3)
-                        .foregroundStyle(container.policyStore.isLocallyFrozen ? PostkeyTheme.coral : PostkeyTheme.cyan)
-                    Text(container.policyStore.isLocallyFrozen ? "Wallet Frozen" : "Freeze Wallet")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                    Text("Works offline")
-                        .font(.caption2)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                }
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                selectedTab = .connectAI
-            } label: {
-                PostkeyCard(padding: 14) {
-                    Image(systemName: "sparkles")
-                        .font(.title3)
-                        .foregroundStyle(PostkeyTheme.accent)
-                    Text("Connect AI")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                    Text(container.policyStore.pairedWorker == nil ? "Pair server first" : "MCP link & keys")
-                        .font(.caption2)
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                }
-            }
-            .buttonStyle(.plain)
+                PostkeyBanner(.error, title: "Wallet frozen", message: "Payments are blocked. Tap to manage the freeze.")
+            }.buttonStyle(.plain)
+        }
+        if inboxVM.isBiometryBlocked, let mode = container.policyStore.pocketConfig?.pocketMode {
+            PostkeyBanner(.warning, title: container.biometricRecovery.plainBannerTitle,
+                          message: container.biometricRecovery.plainRecoveryGuidance(for: mode))
+        }
+        if let message = inboxVM.lastResultMessage {
+            PostkeyBanner(.info, title: message)
         }
     }
 
-    private var statusConnectionPill: some View {
-        let (label, color): (String, Color) = {
-            if container.policyStore.pairedWorker == nil {
-                return ("Not Paired", PostkeyTheme.amber)
+    private func identity(_ pocket: PocketConfiguration) -> some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Button { walletSheet = .manage } label: {
+                    HStack(spacing: 6) {
+                        Text(verbatim: activeName)
+                            .font(.largeTitle.weight(.bold)).tracking(-1.25)
+                            .multilineTextAlignment(.leading).lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                        Image(systemName: "chevron.down.circle.fill")
+                            .font(.title3).foregroundStyle(PostkeyTheme.accent)
+                    }.frame(minHeight: 44)
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("Wallets, " + activeName)
+                    .accessibilityHint("Add, switch or rename wallets.")
+                NavigationLink { ReceiveView(container: container) } label: {
+                    HStack(spacing: 4) {
+                        Text(verbatim: PostkeyAddressPill(pocket.pocketAddress).compactAddress)
+                            .font(.subheadline.monospaced().weight(.medium))
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                        Image(systemName: "chevron.right").font(.caption.bold())
+                    }
+                    .foregroundStyle(PostkeyTheme.textSecondary)
+                    .frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("Show full wallet address")
+                    .accessibilityValue(pocket.pocketAddress)
+                    .privacySensitive()
             }
-            switch container.inboxService.connectionState {
-            case .websocketConnected: return ("Live", PostkeyTheme.emerald)
-            case .polling: return ("Connected", PostkeyTheme.cyan)
-            case .disconnected: return ("Offline", PostkeyTheme.amber)
+            .layoutPriority(1)
+            Spacer(minLength: 0)
+            if !typeSize.isAccessibilitySize && activeName.count <= 16 {
+                PostkeyHero().frame(maxWidth: 128, maxHeight: 124)
             }
-        }()
-        return HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(label)
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(color)
+        }.padding(.vertical, 3)
+    }
+
+    private var activeName: String {
+        profiles?.activeName ?? (container.policyStore.pocketConfig?.pocketMode == .standardEOA ? "My wallet" : "Smart wallet")
+    }
+
+    private func walletList(_ profiles: LedgerProfile) -> some View {
+        let wallets = profiles.wallets.filter { !$0.isArchived }
+        return VStack(spacing: 5) {
+            HStack {
+                Text("Wallets").font(.title2.bold()).tracking(-0.6)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button { walletSheet = .manage } label: {
+                    Text("Manage").font(.subheadline.weight(.semibold)).foregroundStyle(PostkeyTheme.accent)
+                        .frame(minHeight: 44)
+                }.accessibilityLabel("Manage wallets")
+            }
+            ForEach(wallets) { wallet in
+                Button {
+                    if wallet.isActive { walletSheet = .manage }
+                    else { profiles.openWallet(id: wallet.id) }
+                } label: {
+                    WalletListLabel(wallet: wallet)
+                        .padding(.horizontal, 12).padding(.vertical, 6)
+                        .background(wallet.isActive ? PostkeyTheme.surfaceElevated : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                }.buttonStyle(PostkeyPressStyle())
+                    .disabled(container.isProcessingApproval)
+                    .accessibilityHint(wallet.isActive ? "Manage wallets" : "Switch to this wallet")
+            }
+            Button { walletSheet = .add } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus.circle.fill").font(.title3).frame(width: 46)
+                    Text("Add wallet").font(.headline)
+                    Spacer()
+                }.foregroundStyle(PostkeyTheme.accent).frame(minHeight: 48)
+                    .padding(.horizontal, 12).contentShape(Rectangle())
+            }.buttonStyle(PostkeyPressStyle())
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4)
-        .background(color.opacity(0.15), in: Capsule())
+    }
+
+    private var shortcuts: some View {
+        return WalletActions { stacked in
+            Button { scanning = true } label: {
+                Label("Scan QR code", systemImage: "qrcode.viewfinder")
+                    .font(.headline).lineLimit(1).minimumScaleFactor(0.82)
+                    .padding(.horizontal, 8).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .foregroundStyle(PostkeyTheme.onAccent)
+                    .background(PostkeyTheme.textPrimary, in: Capsule())
+            }
+            .accessibilityHint("Scan the code from Grok Bot or another app.")
+            NavigationLink { ReceiveView(container: container) } label: {
+                Label("Receive", systemImage: "arrow.down.left")
+                    .font(.headline).lineLimit(1).minimumScaleFactor(0.82).padding(.horizontal, 14).padding(.vertical, 12)
+                    .frame(maxWidth: stacked ? .infinity : nil, minHeight: 54)
+                    .background(PostkeyTheme.surfaceElevated, in: Capsule())
+            }
+        }
+        .buttonStyle(PostkeyPressStyle())
+    }
+
+    private var startHere: some View {
+        Button { selectedTab = .connectAI } label: {
+            HStack(spacing: 14) {
+                PostkeyIcon("link")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Connect an app").font(.headline)
+                    Text("Get the link for Grok Bot or Claude.")
+                        .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "arrow.up.right").font(.callout.weight(.semibold))
+            }
+            .contentShape(Rectangle()).padding(.vertical, 8)
+        }.buttonStyle(PostkeyPressStyle())
+    }
+
+    private var appAccess: some View {
+        Button { selectedTab = .connectAI } label: {
+            HStack(spacing: 12) {
+                PostkeyIcon("square.grid.2x2")
+                Text("Manage apps").font(.headline)
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.bold())
+            }
+            .padding(.vertical, 8).contentShape(Rectangle())
+        }.buttonStyle(PostkeyPressStyle())
+    }
+
+    private func refresh() async {
+        guard !refreshing else { return }
+        refreshing = true
+        defer { refreshing = false }
+        await inboxVM.refreshInbox()
+        await oauthVM.refreshTokens()
+    }
+
+    @ViewBuilder private var inbox: some View {
+        HStack {
+            Text("Requests").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Button { Task { await refresh() } } label: {
+                Group {
+                    if refreshing { ProgressView() }
+                    else { Image(systemName: "arrow.clockwise").font(.headline) }
+                }.frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("Refresh requests")
+            .disabled(refreshing)
+        }
+        if let error = container.inboxService.lastSyncError {
+            PostkeyBanner(.warning, title: "Couldn’t refresh requests", message: error)
+        } else if !hasRequests {
+            HStack(spacing: 14) {
+                PostkeyIcon("tray", color: PostkeyTheme.textSecondary)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("No new requests").font(.headline)
+                    Text("Payments from connected apps will appear here for your review.")
+                        .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                }
+            }.padding(.bottom, 6)
+        }
+        if let consent = oauthVM.pendingConsents.first {
+            Button { selectedTab = .connectAI } label: {
+                PostkeyCard {
+                    HStack {
+                        PostkeyIcon("link")
+                        Text(consent.isGrokBot ? "Grok Bot wants to connect" : "Review app access")
+                            .font(.headline)
+                        Spacer()
+                        Image(systemName: "chevron.right").foregroundStyle(PostkeyTheme.accent)
+                    }
+                    Text("Check the app, return address and requested permissions.")
+                        .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                }
+            }.buttonStyle(PostkeyPressStyle())
+        }
+        ForEach(inboxVM.visibleApprovals) { request($0) }
+        ForEach(inboxVM.rejectedDecodeItems, id: \.approvalId) { item in
+            PostkeyBanner(.error, title: "Blocked request \(item.requestCode)", message: item.reason)
+        }
+    }
+
+    private func request(_ item: ClearSigningDisplayModel) -> some View {
+        Button { inboxVM.selectedApproval = item } label: {
+            PostkeyCard {
+                HStack {
+                    Text(item.guaranteed.intent.actionTitle).font(.subheadline.weight(.medium))
+                    Spacer()
+                    Text(item.requestCode).font(.footnote.monospaced())
+                }.foregroundStyle(PostkeyTheme.textSecondary)
+                Text(item.guaranteed.spendAmountDisplay).font(.title.bold()).monospacedDigit()
+                Text(item.guaranteed.chainName).font(.subheadline.weight(.medium))
+                PostkeyAddressPill(item.guaranteed.recipientAddressChecksummed)
+                Divider()
+                HStack {
+                    if item.policyDecision.isBlocked {
+                        PostkeyStatusBadge("Blocked", color: PostkeyTheme.coral)
+                    } else if !item.estimated.warnings.isEmpty {
+                        PostkeyStatusBadge("Review warnings", color: PostkeyTheme.amber)
+                    } else {
+                        Text("Review details").font(.headline)
+                    }
+                    Spacer()
+                    Image(systemName: "arrow.right")
+                }.foregroundStyle(PostkeyTheme.accent)
+            }
+        }.buttonStyle(PostkeyPressStyle())
+    }
+}
+
+/// Read the layout inside the adaptive container so the presentation can
+/// change at a fold without reconstructing the tab or the balance readout.
+private struct WalletPresentation<Content: View>: View {
+    @Environment(\.postkeyWide) private var wide
+    @ViewBuilder var content: (Bool) -> Content
+    var body: some View { content(wide) }
+}
+
+private struct WalletActions<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder var content: (Bool) -> Content
+    var body: some View {
+        let stacked = typeSize >= .xxLarge
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+        layout { content(stacked) }
+    }
+}
+
+/// A continuous graphic is clipped to the wallet face, away from the hinge.
+private struct WalletFace: View {
+    let pocket: PocketConfiguration
+    let name: String
+    let change: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    var body: some View {
+        Button(action: change) {
+            VStack(alignment: .leading, spacing: 4) {
+                Label(pocket.ledgerChainID == nil ? "On this iPhone" : "Ledger", systemImage: pocket.ledgerChainID == nil ? "iphone" : "key")
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white.opacity(0.84))
+                Spacer(minLength: 28)
+                HStack(spacing: 7) {
+                    Text(verbatim: name).font(.largeTitle.weight(.bold)).tracking(-0.9)
+                        .multilineTextAlignment(.leading).lineLimit(2).minimumScaleFactor(0.8)
+                    Image(systemName: "chevron.down").font(.footnote.weight(.bold))
+                }
+                Text(verbatim: PostkeyAddressPill(pocket.pocketAddress).compactAddress)
+                    .font(.subheadline.monospaced().weight(.medium))
+                    .foregroundStyle(.white.opacity(0.85)).privacySensitive()
+            }
+            .frame(maxWidth: .infinity, minHeight: 138, alignment: .leading)
+            .padding(22)
+            .foregroundStyle(.white)
+            .background {
+                ZStack(alignment: .trailing) {
+                    LinearGradient(colors: [Color(red: 0.105, green: 0.092, blue: 0.093),
+                                            Color(red: 0.235, green: 0.113, blue: 0.077),
+                                            Color(red: 0.56, green: 0.191, blue: 0.058)],
+                                   startPoint: .bottomLeading, endPoint: .topTrailing)
+                    Canvas { context, size in
+                        let w = size.width, h = size.height
+                        for i in 0..<27 {
+                            let t = CGFloat(i) / 26
+                            var path = Path()
+                            path.move(to: CGPoint(x: w * 0.02, y: h * (1.08 + t * 0.46)))
+                            path.addCurve(to: CGPoint(x: 1.16 * w, y: h * (0.04 + t * 0.97)),
+                                          control1: CGPoint(x: w * (0.45 + 0.18 * t), y: h * (1.22 - 0.68 * t)),
+                                          control2: CGPoint(x: w * (0.66 - 0.15 * t), y: h * (0.1 + 1.43 * t)))
+                            context.stroke(path, with: .color(PostkeyTheme.flame.opacity(0.33)), lineWidth: 0.75)
+                        }
+                    }.accessibilityHidden(true)
+                    if !typeSize.isAccessibilitySize && !opaque && name.count <= 14 {
+                        PostkeyHero()
+                            .frame(maxWidth: 150, maxHeight: 164)
+                            .rotationEffect(.degrees(9)).offset(x: 6, y: -12)
+                    }
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.2), location: 0),
+                        .init(color: .black.opacity(name.count > 12 ? 0.62 : 0.18), location: 0.55),
+                        .init(color: .clear, location: 1)
+                    ], startPoint: .leading, endPoint: .trailing)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 28, style: .continuous).strokeBorder(.white.opacity(0.13)))
+        }
+        .buttonStyle(PostkeyPressStyle())
+        .accessibilityLabel("Wallets, " + name)
+        .accessibilityHint("Switch, add or rename wallets.")
     }
 }

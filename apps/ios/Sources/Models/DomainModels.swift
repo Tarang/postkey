@@ -23,7 +23,7 @@ public enum PocketMode: String, Codable, Sendable, CaseIterable, Identifiable {
     public var hardwareGuaranteeSummary: String {
         switch self {
         case .standardEOA:
-            return "Hardware-protected, software-executed secp256k1 signing inside PostkeyCore Rust boundary. Master entropy wrapped by Secure Enclave ECIES + per-operation Face ID."
+            return "Hardware-protected, software-executed secp256k1 signing inside PostkeyCore Rust boundary. Master entropy wrapped by Secure Enclave ECIES + biometric approval for each use."
         case .smartAccountP256:
             return "Hardware-isolated P-256 key generated inside Secure Enclave (never enters RAM) + offline Ledger Stax backup recovery owner + atomic on-chain SwapGuard."
         }
@@ -519,6 +519,10 @@ public struct PocketConfiguration: Codable, Sendable, Equatable {
     public let smartAccountFactoryAddress: String?
     /// Counterfactual CREATE2 salt hex (Option A).
     public let smartAccountSaltHex: String?
+    /// Only set for v2. Older accounts retain their original factory and signing flow.
+    public var ledgerChainID: UInt64? = nil
+    /// Identifies a fully written Standard vault. A missing value selects the original Keychain slots.
+    public var standardVaultID: UUID? = nil
     /// Mandatory verified backup gate before showing Receive / Deposit address.
     public var isBackupVerified: Bool
     public let createdAt: Date
@@ -533,6 +537,12 @@ public struct PairedWorkerConfig: Codable, Sendable, Equatable {
     public let deviceId: String
     public let pocketId: String
     public let pairedAt: Date
+    /// Public coordinator identifier for a browser-linked wallet. Older pairings use the default coordinator.
+    public var walletRoute: String? = nil
+
+    public static func isValidWalletRoute(_ value: String) -> Bool {
+        value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
 }
 
 public struct RpcPreferences: Codable, Sendable, Equatable {

@@ -45,12 +45,12 @@ public enum AllowedAgentScope: String, Codable, Sendable, CaseIterable, Identifi
 
     public var humanDescription: String {
         switch self {
-        case .portfolioRead: return "Read pocket balances"
-        case .inspectRead: return "Inspect recipient addresses & risk flags"
-        case .quoteCreate: return "Create typed transfer & swap quotes"
-        case .approvalRequest: return "Submit approval requests to your phone"
-        case .approvalRead: return "Check status of pending/completed approvals"
-        case .approvalCancel: return "Cancel pending approvals"
+        case .portfolioRead: return "View wallet balances"
+        case .inspectRead: return "Check recipient addresses for risks"
+        case .quoteCreate: return "Get transfer and swap quotes"
+        case .approvalRequest: return "Ask you to approve transactions"
+        case .approvalRead: return "Check request status"
+        case .approvalCancel: return "Cancel pending requests"
         }
     }
 

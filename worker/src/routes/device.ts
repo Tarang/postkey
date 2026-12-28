@@ -1,3 +1,4 @@
+import { pairLink, reviewExistingLink } from "../auth/wallet-link.js";
 import { authenticateDeviceRequest } from "../auth/middleware.js";
 import { getCoordinatorStub } from "../do/coordinator.js";
 import { PostkeyError, type Env } from "../types.js";
@@ -17,22 +18,12 @@ export async function handleDeviceRoutes(request: Request, env: Env): Promise<Re
   const method = request.method.toUpperCase();
   const stub = getCoordinatorStub(env);
 
-  // Pairing endpoints authenticate via bootstrap MAC + Worker challenge + Device sig + Wallet PoP
-  if (method === "POST" && path === "/v1/device/pair/challenge") {
-    const raw = new Uint8Array(await request.arrayBuffer());
-    return stub.fetch("http://do/internal/pair/challenge", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(parseJsonBody(raw)),
-    });
-  }
-
-  if (method === "POST" && path === "/v1/device/pair/confirm") {
-    const raw = new Uint8Array(await request.arrayBuffer());
-    return stub.fetch("http://do/internal/pair/confirm", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(parseJsonBody(raw)),
+  if (method === "POST" && (path === "/v1/device/pair/challenge" || path === "/v1/device/pair/confirm")) {
+    const body = parseJsonBody(new Uint8Array(await request.arrayBuffer()));
+    const confirm = path.endsWith("/confirm");
+    if (String(body["pairing_nonce"]).startsWith("lnk_")) return pairLink(env, body, confirm);
+    return stub.fetch("http://do/internal/pair/" + (confirm ? "confirm" : "challenge"), {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
     });
   }
 
@@ -43,6 +34,8 @@ export async function handleDeviceRoutes(request: Request, env: Env): Promise<Re
       : new Uint8Array(await request.arrayBuffer());
   const device = await authenticateDeviceRequest(request, env, rawBody);
   const body = method === "GET" || method === "DELETE" ? {} : parseJsonBody(rawBody);
+
+  if (method === "POST" && path === "/v1/device/links") return reviewExistingLink(env, body);
 
   // GET /v1/device/inbox
   if (method === "GET" && path === "/v1/device/inbox") {

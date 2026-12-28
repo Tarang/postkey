@@ -25,11 +25,11 @@ export function sanitizeText(value: unknown, maxLen = 96): string {
 export function formatRecipientStatus(status: RecipientStatus | string): string {
   switch (status) {
     case "ADDRESS_BOOK":
-      return "In address book";
+      return "In your contacts";
     case "EXTERNAL_VAULT":
-      return "Own external vault";
+      return "Your external vault";
     case "SELF_POCKET":
-      return "Own pocket";
+      return "Your wallet";
     case "NEW_RECIPIENT":
       return "New recipient";
     case "UNVERIFIED_CONTRACT":
@@ -46,21 +46,21 @@ export function formatStateLabel(state: ApprovalState): { label: string; tone: "
     case "QUOTED":
       return { label: "Quoted", tone: "pending" };
     case "PENDING_APPROVAL":
-      return { label: "Awaiting phone", tone: "pending" };
+      return { label: "Review on phone", tone: "pending" };
     case "SIGNING":
       return { label: "Signing on phone", tone: "pending" };
     case "SIGNED":
       return { label: "Signed", tone: "pending" };
     case "SUBMITTED":
-      return { label: "Broadcast", tone: "pending" };
+      return { label: "Sent to network", tone: "pending" };
     case "INCLUDED":
-      return { label: "Included", tone: "ok" };
+      return { label: "On network", tone: "ok" };
     case "CONFIRMED":
       return { label: "Confirmed", tone: "ok" };
     case "FINALIZED":
       return { label: "Finalized", tone: "ok" };
     case "SUBMISSION_UNKNOWN":
-      return { label: "Broadcast unknown", tone: "warn" };
+      return { label: "Delivery unknown", tone: "warn" };
     case "EXPIRED_UNSIGNED":
       return { label: "Expired", tone: "warn" };
     case "CANCELLED":
@@ -158,8 +158,110 @@ export function extractApprovalData(payload: ToolResultPayload | Record<string, 
   };
 }
 
+const warningLabels = new Map<string, string>([
+  ["NEW_RECIPIENT", "New recipient"],
+  ["UNVERIFIED_CONTRACT", "Unverified contract"],
+  ["UNKNOWN_TOKEN", "Unknown token"],
+  ["HIGH_TAX_TOKEN", "High token transfer tax"],
+  ["HONEYPOT_SUSPECTED", "You may not be able to sell this token"],
+  ["INSPECT_PROVIDER_UNAVAILABLE", "Recipient checks unavailable"],
+  ["PRICE_UNAVAILABLE", "Price unavailable"],
+  ["HIGH_SLIPPAGE", "The exchange rate could change significantly"],
+  ["SANCTIONED_OR_MALICIOUS", "Potentially sanctioned or malicious address"],
+  ["LEGACY_USDT_PROFILE", "Older USDT contract"],
+]);
+
+// All values, including those from the host, enter the DOM as plain text.
+function element<Tag extends keyof HTMLElementTagNameMap>(tag: Tag, className: string, text = "") {
+  const node = document.createElement(tag);
+  node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function summaryView(data: ApprovalCardData): HTMLElement {
+  const { summary, action } = data;
+  const section = element("div", "summary");
+  const verb = action === "swap" ? "Swap" : "Transfer";
+  const network = summary.chain_label || data.chain;
+  section.append(
+    element("p", "action", network ? `${verb} on ${network}` : verb),
+    element("h1", "amount", `${summary.amount_in || "—"} ${summary.asset_in_symbol}`),
+  );
+
+  const details = element("dl", "details");
+  const row = (label: string, value: string, mono = false) => {
+    details.append(element("dt", "", label), element("dd", mono ? "mono" : "", value));
+  };
+  if (action === "swap") {
+    const token = summary.asset_out_symbol ?? "";
+    row("Minimum return", `${summary.minimum_out ?? "—"} ${token}`);
+    if (summary.expected_out) row("Estimated return", `${summary.expected_out} ${token}`);
+  } else {
+    row("To", summary.recipient_display || "—", true);
+  }
+
+  const status = summary.recipient_status;
+  const flags = summary.warnings;
+  const fee = summary.estimated_fee_native || "—";
+  row("Estimated fee", summary.estimated_fee_usd ? `${fee} (≈ $${summary.estimated_fee_usd})` : fee);
+  if (!flags.includes(status) || warningLabels.get(status) !== formatRecipientStatus(status)) {
+    row("Recipient", formatRecipientStatus(status));
+  }
+  section.append(details);
+  if (flags.length) {
+    const warnings = element("ul", "warnings");
+    warnings.setAttribute("aria-label", "Warnings");
+    for (const flag of flags) {
+      const item = element("li", "", warningLabels.get(flag) ?? flag);
+      item.title = flag;
+      warnings.append(item);
+    }
+    section.append(warnings);
+  }
+  return section;
+}
+
+function statusView(data: ApprovalCardData): HTMLElement {
+  const section = element("div", "review");
+  const state = data.state;
+  const code = element("div", "request-code");
+  code.append(
+    element("span", "", "Request code"),
+    element("strong", "mono", data.request_code || "—"),
+  );
+  section.append(code);
+  if (state === "PENDING_APPROVAL") {
+    const check = data.action === "swap" ? "both amounts and the fee" : "the amount, recipient and fee";
+    section.append(element("p", "notice",
+      `Open Postkey on your phone. Match this code and check ${check} before you decide.`));
+  } else if (state === "SUBMISSION_UNKNOWN") {
+    section.append(element("p", "notice warn",
+      "Don’t try again. Postkey is checking whether the network received this transaction."));
+  } else if (state === "REVERTED" || state === "REJECTED") {
+    section.append(element("p", "notice danger", state === "REJECTED"
+      ? "You declined this request on your phone."
+      : "This transaction failed on the network. You may still pay a fee."));
+  }
+
+  const steps = element("ol", "steps");
+  steps.setAttribute("aria-label", "Request progress");
+  const { index, failed } = computeStepIndex(state);
+  ["Quote", "Review", "Sign", "Send", "Confirm"].forEach((label, i) => {
+    const step = element("li", i < index ? "done" : "", label);
+    if (i === index) {
+      step.setAttribute("aria-current", "step");
+      if (failed) step.className = "failed";
+    }
+    steps.append(step);
+  });
+  section.append(steps);
+  return section;
+}
+
 export class PostkeyApprovalCardController {
   private readonly root: HTMLElement;
+  private readonly announcement = element("span", "visually-hidden");
   private readonly bridge: McpAppBridge;
   private data: ApprovalCardData | null = null;
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
@@ -198,7 +300,7 @@ export class PostkeyApprovalCardController {
     const ok = await this.bridge.initialize();
     if (!ok) {
       this.statusMessage =
-        "MCP Apps host bridge unavailable. Check live status using the wallet_status tool output.";
+        "This app can’t show live updates. Open Postkey on your phone or ask for wallet_status.";
       this.render();
       return;
     }
@@ -216,7 +318,7 @@ export class PostkeyApprovalCardController {
   }
 
   public applyData(next: ApprovalCardData): void {
-    const stateChanged = !this.data || this.data.state !== next.state;
+    const stateChanged = !this.data || this.data.state !== next.state || this.data.approval_id !== next.approval_id;
     this.data = next;
     this.consecutiveErrors = 0;
     if (stateChanged) {
@@ -294,12 +396,13 @@ export class PostkeyApprovalCardController {
       const parsed = extractApprovalData(res);
       if (parsed) {
         this.cancelling = false;
+        this.statusMessage = "Cancel request submitted.";
         this.applyData(parsed);
         return;
       }
       this.statusMessage = "Cancel request submitted.";
     } catch {
-      this.statusMessage = "Unable to cancel right now. Check your phone or call wallet_status.";
+      this.statusMessage = "Couldn’t cancel. Open Postkey on your phone to check this request.";
     } finally {
       this.cancelling = false;
       this.render();
@@ -309,223 +412,72 @@ export class PostkeyApprovalCardController {
   private applyTheme(theme?: "light" | "dark"): void {
     if (typeof document === "undefined") return;
     document.documentElement.classList.toggle("theme-dark", theme === "dark");
+    document.documentElement.classList.toggle("theme-light", theme === "light");
   }
 
   public render(): void {
-    this.root.textContent = "";
-
-    const card = document.createElement("section");
-    card.className = "card";
-    card.setAttribute("aria-label", "Postkey approval status");
-
-    if (!this.data) {
-      const header = document.createElement("div");
-      header.className = "header";
-      const title = document.createElement("span");
-      title.className = "action-title";
-      title.textContent = "Postkey Approval Status";
-      header.appendChild(title);
-      card.appendChild(header);
-
-      const body = document.createElement("div");
-      body.className = "body";
-      const notice = document.createElement("p");
-      notice.className = "fallback-text";
-      notice.textContent =
-        this.statusMessage || "Waiting for approval request details from host…";
-      body.appendChild(notice);
-      card.appendChild(body);
-      this.root.appendChild(card);
-      return;
+    // Preserve focus on controls as live results arrive. Keep the announcement
+    // node mounted and change it only when there is something new to read.
+    const active = document.activeElement;
+    const focused = active && this.root.contains(active) ? active.getAttribute("data-control") : null;
+    const card = element("section", "card");
+    card.setAttribute("aria-label", "Postkey request");
+    const header = element("header", "header");
+    const brand = element("div", "brand");
+    const mark = element("span", "mark");
+    mark.setAttribute("aria-hidden", "true");
+    brand.append(mark, "Postkey");
+    header.append(brand);
+    card.append(header);
+    const data = this.data;
+    let label = "Waiting for your request…";
+    if (data) {
+      const status = formatStateLabel(data.state);
+      label = status.label;
+      header.append(element("span", `status ${status.tone}`, label));
+      card.append(summaryView(data), statusView(data));
+    } else if (!this.statusMessage) {
+      card.append(element("p", "notice", label));
     }
+    if (this.statusMessage) card.append(element("p", "notice", this.statusMessage));
 
-    const d = this.data;
-    const stateInfo = formatStateLabel(d.state);
-
-    // Header
-    const header = document.createElement("div");
-    header.className = "header";
-
-    const headerLeft = document.createElement("div");
-    headerLeft.className = "header-left";
-    const actionTitle = document.createElement("span");
-    actionTitle.className = "action-title";
-    actionTitle.textContent = d.action === "swap" ? "Exact-Input Swap" : "Transfer";
-    const chainBadge = document.createElement("span");
-    chainBadge.className = "chain-badge";
-    chainBadge.textContent = d.summary.chain_label || d.chain;
-    headerLeft.append(actionTitle, chainBadge);
-
-    const statusPill = document.createElement("span");
-    statusPill.className = `status-pill status-${stateInfo.tone}`;
-    statusPill.textContent = stateInfo.label;
-
-    header.append(headerLeft, statusPill);
-    card.appendChild(header);
-
-    // Body
-    const body = document.createElement("div");
-    body.className = "body";
-
-    // Asset Flow
-    const flowBox = document.createElement("div");
-    flowBox.className = "flow-box";
-    const flowMain = document.createElement("div");
-    flowMain.className = "flow-main";
-    if (d.action === "swap") {
-      const outPart = d.summary.minimum_out
-        ? `min ${d.summary.minimum_out} ${d.summary.asset_out_symbol ?? ""}`.trim()
-        : `${d.summary.expected_out ?? ""} ${d.summary.asset_out_symbol ?? ""}`.trim();
-      flowMain.textContent = `${d.summary.amount_in} ${d.summary.asset_in_symbol} -> ${outPart}`;
-    } else {
-      flowMain.textContent = `${d.summary.amount_in} ${d.summary.asset_in_symbol}`;
-    }
-    flowBox.appendChild(flowMain);
-
-    const flowSub = document.createElement("div");
-    flowSub.className = "flow-sub mono";
-    if (d.action === "swap") {
-      flowSub.textContent = d.summary.expected_out
-        ? `Est. output: ${d.summary.expected_out} ${d.summary.asset_out_symbol ?? ""} (recipient: own pocket)`
-        : "Recipient: own pocket";
-    } else {
-      flowSub.textContent = `To: ${d.summary.recipient_display || "—"}`;
-    }
-    flowBox.appendChild(flowSub);
-    body.appendChild(flowBox);
-
-    // Metadata Grid (Fee, Recipient status)
-    const metaGrid = document.createElement("div");
-    metaGrid.className = "meta-grid";
-    const addMetaRow = (label: string, value: string, mono = false): void => {
-      const l = document.createElement("span");
-      l.className = "meta-label";
-      l.textContent = label;
-      const v = document.createElement("span");
-      v.className = mono ? "meta-value mono" : "meta-value";
-      v.textContent = value;
-      metaGrid.append(l, v);
-    };
-
-    const feeDisplay = d.summary.estimated_fee_usd
-      ? `${d.summary.estimated_fee_native} (~$${d.summary.estimated_fee_usd})`
-      : d.summary.estimated_fee_native || "—";
-    addMetaRow("Estimated fee", feeDisplay);
-    addMetaRow("Recipient status", formatRecipientStatus(d.summary.recipient_status));
-    body.appendChild(metaGrid);
-
-    // Plain Request Code (NO green shield, NO security claim)
-    const codeBox = document.createElement("div");
-    codeBox.className = "request-code-box";
-    const codeLabel = document.createElement("span");
-    codeLabel.className = "request-code-label";
-    codeLabel.textContent = "Request code (compare with phone)";
-    const codeValue = document.createElement("span");
-    codeValue.className = "request-code-value";
-    codeValue.textContent = d.request_code || "—";
-    codeBox.append(codeLabel, codeValue);
-    body.appendChild(codeBox);
-
-    // Bounded warnings (sanitized flags)
-    if (d.summary.warnings.length > 0) {
-      const warningsEl = document.createElement("div");
-      warningsEl.className = "warnings";
-      for (const flag of d.summary.warnings) {
-        const chip = document.createElement("span");
-        chip.className = "warning-chip";
-        chip.textContent = flag;
-        warningsEl.appendChild(chip);
+    if (data && !this.bridge.isStandalone()) {
+      const footer = element("footer", "footer");
+      if (data.state === "PENDING_APPROVAL") {
+        const button = element("button", "btn btn-cancel", this.cancelling ? "Cancelling…" : "Cancel request");
+        button.type = "button";
+        button.dataset.control = "cancel";
+        button.disabled = this.cancelling;
+        button.addEventListener("click", () => void this.cancelRequest());
+        footer.append(button);
       }
-      body.appendChild(warningsEl);
-    }
-
-    // Live Step Tracker
-    const stepLabels = ["Quoted", "Phone", "Signing", "Broadcast", "Confirmed"];
-    const stepState = computeStepIndex(d.state);
-    const stepsEl = document.createElement("div");
-    stepsEl.className = "steps";
-    stepLabels.forEach((label, idx) => {
-      const step = document.createElement("div");
-      let cls = "step";
-      if (idx < stepState.index) cls += " step-done";
-      else if (idx === stepState.index) cls += stepState.failed ? " step-fail" : " step-active";
-      step.className = cls;
-
-      const bar = document.createElement("div");
-      bar.className = "step-bar";
-      const text = document.createElement("span");
-      text.className = "step-label";
-      text.textContent = label;
-      step.append(bar, text);
-      stepsEl.appendChild(step);
-    });
-    body.appendChild(stepsEl);
-
-    // Contextual notice (never shows Approve button!)
-    const notice = document.createElement("div");
-    if (d.state === "PENDING_APPROVAL") {
-      notice.className = "notice";
-      notice.textContent = "Review and sign exclusively in the Postkey app on your phone.";
-      body.appendChild(notice);
-    } else if (d.state === "SUBMISSION_UNKNOWN") {
-      notice.className = "notice notice-warn";
-      notice.textContent =
-        "Broadcast status is uncertain. Do NOT retry this payment; Postkey is reconciling on-chain.";
-      body.appendChild(notice);
-    } else if (d.state === "REVERTED" || d.state === "REJECTED") {
-      notice.className = "notice notice-danger";
-      notice.textContent =
-        d.state === "REJECTED"
-          ? "Request was rejected on your phone."
-          : "Transaction reverted on-chain.";
-      body.appendChild(notice);
-    } else if (this.statusMessage) {
-      notice.className = "notice";
-      notice.textContent = this.statusMessage;
-      body.appendChild(notice);
-    }
-
-    card.appendChild(body);
-
-    // Footer actions: ONLY [Cancel request] (when pending) and [View on explorer] (when tx_hash + valid explorer_url)
-    const canCancel = d.state === "PENDING_APPROVAL" && !this.bridge.isStandalone();
-    const hasExplorer = typeof d.explorer_url === "string" && isAllowedExplorerUrl(d.explorer_url);
-
-    if (canCancel || hasExplorer) {
-      const footer = document.createElement("div");
-      footer.className = "footer";
-
-      if (canCancel) {
-        const cancelBtn = document.createElement("button");
-        cancelBtn.type = "button";
-        cancelBtn.className = "btn btn-cancel";
-        cancelBtn.disabled = this.cancelling;
-        cancelBtn.textContent = this.cancelling ? "Cancelling…" : "Cancel request";
-        cancelBtn.addEventListener("click", () => {
-          void this.cancelRequest();
-        });
-        footer.appendChild(cancelBtn);
-      }
-
-      if (hasExplorer && d.explorer_url) {
-        const url = d.explorer_url;
-        const explorerBtn = document.createElement("button");
-        explorerBtn.type = "button";
-        explorerBtn.className = "btn btn-link";
-        explorerBtn.textContent = "View on explorer";
-        explorerBtn.addEventListener("click", () => {
+      const url = data.explorer_url;
+      if (url && isAllowedExplorerUrl(url)) {
+        const button = element("button", "btn btn-link", "View on explorer ↗");
+        button.type = "button";
+        button.dataset.control = "explorer";
+        button.addEventListener("click", () => {
           void this.bridge.openLink({ url }).catch(() => {
-            this.statusMessage = `Explorer URL: ${url}`;
+            this.statusMessage = `Open this link in a browser to view the transaction. ${url}`;
             this.render();
           });
         });
-        footer.appendChild(explorerBtn);
+        footer.append(button);
       }
-
-      card.appendChild(footer);
+      if (footer.childElementCount) card.append(footer);
     }
 
-    this.root.appendChild(card);
+    if (!this.announcement.isConnected) {
+      this.announcement.setAttribute("role", "status");
+      this.root.replaceChildren(this.announcement);
+    }
+    this.root.querySelector(".card")?.remove();
+    this.root.append(card);
+    const message = this.statusMessage || label;
+    if (message !== this.announcement.textContent) this.announcement.textContent = message;
+    if (focused === "cancel" || focused === "explorer") {
+      card.querySelector<HTMLButtonElement>(`[data-control="${focused}"]`)?.focus({ preventScroll: true });
+    }
   }
 }
 

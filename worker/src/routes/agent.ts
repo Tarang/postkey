@@ -4,6 +4,7 @@ import { bytesToHex, sha256, utf8ToBytes } from "../crypto/encoding.js";
 import {
   encodeErc20TransferCalldata,
   EOA_MIN_SWAP_GAS,
+  LEDGER_TRANSFER_CALL_GAS,
   requirePinnedSwapGuardAddress,
   SMART_ACCOUNT_MIN_SWAP_CALL_GAS,
   SMART_ACCOUNT_MIN_TRANSFER_CALL_GAS,
@@ -13,6 +14,7 @@ import {
 import { getCoordinatorStub } from "../do/coordinator.js";
 import { inspectTarget } from "../providers/inspect.js";
 import { EvmRpcClient, getRpcUrlForChain, mapWithConcurrency } from "../providers/rpc.js";
+import { checkLedgerTransfer, ledgerForTransfer, readLedgerNonce, type PocketBinding } from "../providers/ledger.js";
 import { fetchZeroXExactInputQuote } from "../providers/zerox.js";
 import {
   abbreviateAddress,
@@ -45,21 +47,54 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
-export async function getCoordinatorLocalState(env: Env): Promise<{
+interface CoordinatorState {
   frozen: boolean;
   freeze_reason: string | null;
   external_vault_address: string | null;
   address_book: Record<string, string>;
-  pocket: { pocket_id: string; pocket_address: string; pocket_mode: "eoa" | "smart_account" } | null;
-}> {
+  pocket: (PocketBinding & { pocket_id: string }) | null;
+}
+
+export async function getCoordinatorLocalState(env: Env): Promise<CoordinatorState> {
   const stub = getCoordinatorStub(env);
   const resp = await stub.fetch("http://do/internal/state");
-  return (await resp.json()) as {
-    frozen: boolean;
-    freeze_reason: string | null;
-    external_vault_address: string | null;
-    address_book: Record<string, string>;
-    pocket: { pocket_id: string; pocket_address: string; pocket_mode: "eoa" | "smart_account" } | null;
+  return resp.json<CoordinatorState>();
+}
+
+// The original CLI decodes both amount fields as strings and prints balance
+// verbatim. A failed read must also be distinguishable from zero to that client.
+function balanceFields(atomic: bigint | null, decimals: number) {
+  return atomic === null
+    ? { available: false, balance: "unavailable", balance_atomic: "unavailable" }
+    : { available: true, balance: formatAtomicToDecimal(atomic, decimals), balance_atomic: atomic.toString() };
+}
+
+// This explicit portfolio lookup is intentionally separate from CHAINS and the
+// transfer registry. Polygon USDT and USDT0 refer to the same token contract.
+async function readPolygonBalances(rpc: EvmRpcClient, address: string) {
+  const url = "https://polygon.drpc.org";
+  const usdt = "0xc2132D05D31c914a87C6611C10748AEb04B58e8F";
+  // Check the network before sending the wallet address to this provider.
+  const chain = await rpc.call<unknown>(url, "eth_chainId", []).catch(() => null);
+  const [pol, usdt0] = chain === "0x89"
+    ? await Promise.all([
+        rpc.getNativeBalance(url, address).catch(() => null),
+        rpc.getErc20Balance(url, usdt, address).catch(() => null),
+      ])
+    : [null, null];
+  const status = pol === null && usdt0 === null ? "unavailable"
+    : pol === null || usdt0 === null ? "partial" : "available";
+  return {
+    chain: "polygon", chain_id: 137, is_testnet: false, read_only: true, status,
+    native: {
+      asset_id: "eip155:137/slip44:966", symbol: "POL", decimals: 18, ...balanceFields(pol, 18),
+    },
+    tokens: [{
+      asset_id: `eip155:137/erc20:${usdt}`, symbol: "USDT0", name: "Polygon USDT",
+      representation: "omnichain", decimals: 6, ...balanceFields(usdt0, 6),
+    }],
+    dust_tokens: [], dust_token_count: 0, unknown_token_count: 0,
+    ...(status !== "available" ? { warnings: [chain === "0x89" ? "INSPECT_PROVIDER_UNAVAILABLE" : "NETWORK_UNVERIFIED"] } : {}),
   };
 }
 
@@ -67,91 +102,80 @@ export async function buildPortfolioPayload(
   env: Env,
   chainFilter?: string,
   rpcClient = new EvmRpcClient()
-): Promise<Record<string, unknown>> {
+) {
   const state = await getCoordinatorLocalState(env);
-  const targetChains = chainFilter ? [resolveChain(chainFilter)] : [...CHAINS];
-
-  if (!state.pocket) {
+  const filter = chainFilter?.trim().toLowerCase();
+  const polygon = filter === "polygon" || filter === "137";
+  const targetChains = polygon ? [] : chainFilter ? [resolveChain(chainFilter)] : [...CHAINS];
+  if (state.pocket === null) {
     return {
+      status: "unpaired",
       pocket_id: null,
       pocket_address: null,
       pocket_mode: null,
       frozen: state.frozen,
-      chains: targetChains.map((c) => ({
-        chain: c.slug,
-        chain_id: c.chain_id,
-        native: {
-          asset_id: c.native_asset_id,
-          symbol: c.native_symbol,
-          decimals: 18,
-          balance: "0",
-          balance_atomic: "0",
-        },
-        tokens: [],
-        dust_token_count: 0,
-        unknown_token_count: 0,
-      })),
+      chains: [],
     };
   }
 
   const pocketAddr = state.pocket.pocket_address;
-  const chainsOut = await mapWithConcurrency(targetChains, 2, async (chain) => {
+  const chainsOut = polygon ? [await readPolygonBalances(rpcClient, pocketAddr)]
+    : await mapWithConcurrency(targetChains, 2, async (chain) => {
     const rpcUrl = getRpcUrlForChain(env, chain);
-    const chainTokens = getTokensForChain(chain.chain_id);
-    const erc20Tokens = chainTokens.filter((t) => t.contract !== null);
+    const erc20Tokens = getTokensForChain(chain.chain_id).filter((t) => t.contract !== null);
 
-    let nativeAtomic = 0n;
-    let rpcUnavailable = false;
-    try {
-      nativeAtomic = await rpcClient.getNativeBalance(rpcUrl, pocketAddr);
-    } catch {
-      rpcUnavailable = true;
-    }
-
+    // A failed native balance read says nothing about a token on the same chain.
+    const nativeAtomic = await rpcClient.getNativeBalance(rpcUrl, pocketAddr).catch(() => null);
     const tokenBalances = await mapWithConcurrency(erc20Tokens, 3, async (token) => {
-      let atomic = 0n;
-      if (!rpcUnavailable && token.contract) {
-        try {
-          atomic = await rpcClient.getErc20Balance(rpcUrl, token.contract, pocketAddr);
-        } catch {
-          atomic = 0n;
-        }
-      }
-      const usdMicros = estimateUsdMicros(token, atomic);
+      const atomic = await rpcClient.getErc20Balance(rpcUrl, token.contract!, pocketAddr).catch(() => null);
+      const usdMicros = atomic === null ? null : estimateUsdMicros(token, atomic);
+      const isDust = atomic !== null && atomic > 0n && usdMicros !== null && usdMicros < 10_000n;
       return {
-        asset_id: token.asset_id,
-        symbol: sanitizeUntrustedString(token.symbol, 16, { asciiOnly: true }),
-        name: sanitizeUntrustedString(token.name, 40, { asciiOnly: true }),
-        representation: token.representation,
-        decimals: token.decimals,
-        balance: formatAtomicToDecimal(atomic, token.decimals),
-        balance_atomic: atomic.toString(),
-        usd_estimate: formatUsdMicros(usdMicros),
-        is_dust: atomic > 0n && usdMicros < 10_000n, // < $0.01 separated cleanly
+        isDust,
+        token: {
+          asset_id: token.asset_id,
+          symbol: sanitizeUntrustedString(token.symbol, 16, { asciiOnly: true }),
+          name: sanitizeUntrustedString(token.name, 40, { asciiOnly: true }),
+          representation: token.representation,
+          decimals: token.decimals,
+          ...balanceFields(atomic, token.decimals),
+          ...(usdMicros !== null && !isDust ? { usd_estimate: formatUsdMicros(usdMicros) } : {}),
+        },
       };
     });
 
-    const nonDust = tokenBalances.filter((t) => !t.is_dust).map(({ is_dust: _d, ...rest }) => rest);
-    const dustCount = tokenBalances.filter((t) => t.is_dust).length;
-
+    const tokens = tokenBalances.filter(t => !t.isDust).map(t => t.token);
+    const dust = tokenBalances.filter(t => t.isDust).map(t => t.token);
+    const failed = Number(nativeAtomic === null) + tokens.filter(t => !t.available).length;
+    const status = failed === 0 ? "available" : failed === 1 + tokenBalances.length ? "unavailable" : "partial";
     return {
       chain: chain.slug,
       chain_id: chain.chain_id,
+      is_testnet: chain.is_testnet,
+      status,
       native: {
         asset_id: chain.native_asset_id,
         symbol: chain.native_symbol,
         decimals: 18,
-        balance: formatAtomicToDecimal(nativeAtomic, 18, 6),
-        balance_atomic: nativeAtomic.toString(),
+        ...balanceFields(nativeAtomic, 18),
       },
-      tokens: nonDust,
-      dust_token_count: dustCount,
-      unknown_token_count: 0,
-      ...(rpcUnavailable ? { warnings: ["INSPECT_PROVIDER_UNAVAILABLE"] } : {}),
+      tokens,
+      dust_tokens: dust,
+      dust_token_count: dust.length,
+      unknown_token_count: 0, // Legacy count of omitted rows. No token discovery is performed.
+      ...(failed ? { warnings: ["INSPECT_PROVIDER_UNAVAILABLE"] } : {}),
     };
   });
 
+  const status = chainsOut.every(c => c.status === "available") ? "available"
+    : chainsOut.every(c => c.status === "unavailable") ? "unavailable" : "partial";
   return {
+    status,
+    coverage: "listed_assets_only",
+    coverage_note: polygon
+      ? "Polygon is read-only. This checks POL and Polygon USDT (USDT0) at the connected address."
+      : "Only listed assets are covered. Ethereum mainnet, Solana and other tokens are outside this view."
+        + (chainFilter ? "" : " Request Polygon separately with chain set to 'polygon' to check POL and USDT0."),
     pocket_id: state.pocket.pocket_id,
     pocket_address: state.pocket.pocket_address,
     pocket_mode: state.pocket.pocket_mode,
@@ -198,8 +222,8 @@ export async function buildQuoteAndPersist(
   }
 
   const chain = resolveChain(String(body["chain"] ?? ""));
+  const ledger = ledgerForTransfer(env, state.pocket, chain.chain_id, actionRaw);
   const rpc = params.rpcClient ?? new EvmRpcClient({ fetchImpl: params.fetchImpl });
-  const fees = await rpc.estimateFees(getRpcUrlForChain(env, chain), chain.chain_id);
   const nativeToken = resolveCanonicalToken(chain.chain_id, chain.native_asset_id);
 
   let intent: SupportedIntent;
@@ -220,6 +244,9 @@ export async function buildQuoteAndPersist(
       );
     }
     const token = resolveCanonicalToken(chain.chain_id, tokenInput);
+    if (ledger && token.contract?.toLowerCase() !== ledger.usdc) {
+      throw new PostkeyError(400, "LEDGER_USDC_ONLY", "Choose native USDC for this Ledger wallet.");
+    }
     const recipient = normalizeEvmAddress(String(body["recipient"] ?? body["to"] ?? ""));
 
     let amountAtomic: bigint;
@@ -234,9 +261,13 @@ export async function buildQuoteAndPersist(
       );
     }
 
+    const fees = await rpc.estimateFees(getRpcUrlForChain(env, chain), chain.chain_id);
+    const preflight = ledger && await checkLedgerTransfer(env, rpc, state.pocket, ledger, {
+      contract: token.contract, recipient, amount: amountAtomic, maxFeePerGas: fees.maxFeePerGas,
+    });
     const isSmartAccount = state.pocket.pocket_mode === "smart_account";
     const callGasLimit = isSmartAccount
-      ? SMART_ACCOUNT_MIN_TRANSFER_CALL_GAS
+      ? (ledger ? LEDGER_TRANSFER_CALL_GAS : SMART_ACCOUNT_MIN_TRANSFER_CALL_GAS)
       : token.contract
         ? 75_000n
         : 21_000n;
@@ -291,6 +322,7 @@ export async function buildQuoteAndPersist(
       };
       execution = {
         to: token.contract.toLowerCase(),
+        ...(preflight ? { ledger: preflight } : {}),
         data: `0x${bytesToHex(encodeErc20TransferCalldata(recipient, amountAtomic))}`,
         value: "0",
         gas_limit: gasLimit.toString(),
@@ -360,6 +392,7 @@ export async function buildQuoteAndPersist(
         : 50;
     const deadline = Math.floor(Date.now() / 1000) + 300;
 
+    const fees = await rpc.estimateFees(getRpcUrlForChain(env, chain), chain.chain_id);
     const swapQuote = await fetchZeroXExactInputQuote(
       env,
       {
@@ -449,6 +482,7 @@ export async function buildQuoteAndPersist(
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       client_id: clientId,
+      pocket_id: state.pocket.pocket_id,
       idempotency_key: idempotencyKey,
       request_hash: requestHash,
       intent,
@@ -466,21 +500,21 @@ export async function fetchPendingNonceHintForQuote(
   rpcClient = new EvmRpcClient()
 ): Promise<number> {
   if (!quoteId) return 0;
+  const stub = getCoordinatorStub(env);
+  const metaResp = await stub.fetch(
+    `http://do/internal/quotes/meta?quote_id=${encodeURIComponent(quoteId)}`
+  );
+  if (!metaResp.ok) throw new PostkeyError(503, "QUOTE_UNAVAILABLE", "Could not read the quote. Try again.");
+  const meta = await metaResp.json<
+    Pick<PocketBinding, "pocket_address" | "pocket_mode" | "factory_address"> & { found: boolean; chain_id: number }
+  >();
+  if (!meta.found) return 0;
+  const chain = resolveChain(meta.chain_id);
+  const rpcUrl = getRpcUrlForChain(env, chain);
+  if (ledgerForTransfer(env, meta, chain.chain_id, "transfer")) {
+    return readLedgerNonce(rpcClient, rpcUrl, chain.chain_id, meta.pocket_address);
+  }
   try {
-    const stub = getCoordinatorStub(env);
-    const metaResp = await stub.fetch(
-      `http://do/internal/quotes/meta?quote_id=${encodeURIComponent(quoteId)}`
-    );
-    if (!metaResp.ok) return 0;
-    const meta = (await metaResp.json()) as {
-      found: boolean;
-      chain_id?: number;
-      pocket_address?: string;
-      pocket_mode?: "eoa" | "smart_account";
-    };
-    if (!meta.found || !meta.chain_id || !meta.pocket_address) return 0;
-    const chain = resolveChain(meta.chain_id);
-    const rpcUrl = getRpcUrlForChain(env, chain);
     const nonce =
       meta.pocket_mode === "smart_account"
         ? await rpcClient.getEntryPointV07Nonce(rpcUrl, meta.pocket_address)

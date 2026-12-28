@@ -677,6 +677,21 @@ pub fn create_eoa_pocket_from_mnemonic(
     }))
 }
 
+/// Import only the explicitly selected EVM account. The first account is index zero.
+#[uniffi::export]
+pub fn import_eoa_account(
+    mnemonic: String,
+    account_index: u32,
+) -> Result<Arc<SpendingKeyHandle>, FfiError> {
+    let mut mnemonic = Zeroizing::new(mnemonic);
+    mnemonic.make_ascii_lowercase();
+    let eoa = EoaSpendingKey::import_evm_account(&mnemonic, account_index)
+        .map_err(|_| FfiError::invalid("Check your recovery words and account number."))?;
+    Ok(Arc::new(SpendingKeyHandle {
+        vault: SpendingKeyVault::from_eoa(eoa),
+    }))
+}
+
 #[uniffi::export]
 pub fn restore_eoa_pocket_from_recovery_kit(
     kit_json: String,

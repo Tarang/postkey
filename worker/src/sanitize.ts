@@ -65,6 +65,7 @@ export function formatApprovalPlainText(params: {
   expires_in?: number;
   poll_after_ms?: number;
   tx_hash?: string;
+  user_op_hash?: string;
   explorer_url?: string;
 }): string {
   const lines: string[] = [];
@@ -94,7 +95,9 @@ export function formatApprovalPlainText(params: {
       "WARNING: Broadcast status is unknown. Do NOT retry this payment; Postkey is reconciling on-chain."
     );
   }
-  if (params.tx_hash) {
+  if (params.user_op_hash) {
+    lines.push(`User operation hash: ${params.user_op_hash}`);
+  } else if (params.tx_hash) {
     lines.push(`Tx hash: ${params.tx_hash}`);
   }
   if (params.explorer_url) {

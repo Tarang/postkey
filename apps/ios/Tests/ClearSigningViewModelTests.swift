@@ -1,7 +1,27 @@
 import XCTest
+import CoreImage
+import UIKit
 @testable import Postkey
 
 final class ClearSigningViewModelTests: XCTestCase {
+    func testConnectionScreenshotReadsSingleCodeOnly() throws {
+        let filter = try XCTUnwrap(CIFilter(name: "CIQRCodeGenerator"))
+        let text = #"{"v":"postkey/link/v1","pairing_nonce":"lnk_0123456789abcdef0123456789abcdef"}"#
+        filter.setValue(Data(text.utf8), forKey: "inputMessage")
+        let qr = try XCTUnwrap(filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 9, y: 9)))
+        let canvas = CGRect(x: 0, y: 0, width: 1100, height: 640)
+        let white = CIImage(color: .white).cropped(to: canvas)
+        let left = qr.transformed(by: CGAffineTransform(translationX: 70, y: 80)).composited(over: white)
+        let both = qr.transformed(by: CGAffineTransform(translationX: 620, y: 80)).composited(over: left)
+        let context = CIContext(options: [.useSoftwareRenderer: true])
+        func png(_ image: CIImage) throws -> Data {
+            let bitmap = try XCTUnwrap(context.createCGImage(image, from: canvas))
+            return try XCTUnwrap(UIImage(cgImage: bitmap).pngData())
+        }
+        XCTAssertEqual(ConnectionScreenshot.read(try png(left)), text)
+        XCTAssertNil(ConnectionScreenshot.read(try png(both)))
+        XCTAssertNil(ConnectionScreenshot.read(try png(white)))
+    }
 
     // MARK: - Helper to Build Strict Unsigned EIP-1559 RLP Bytes
 
@@ -467,4 +487,132 @@ final class ClearSigningViewModelTests: XCTestCase {
         try Data(repeating: 0x41, count: SafeBackupFileReader.maxBackupBytes + 64).write(to: oversizedURL)
         XCTAssertThrowsError(try SafeBackupFileReader.readUtf8File(url: oversizedURL))
     }
+}
+
+extension ClearSigningViewModelTests {
+    @MainActor
+    func testAppSetupSeparatesDepositLinkAndExpiredPairingInputs() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policy = LocalPolicyStore(storageURL: root.appendingPathComponent("policy.json"))
+        let container = AppContainer(
+            coreBridge: DefaultPostkeyCoreBridge(), spendingStore: SpySpendingKeyStore(),
+            deviceKeyStore: InMemoryDeviceKeyStore(), policyStore: policy,
+            nonceTracker: NonceTrackerStore(storageURL: root.appendingPathComponent("nonce.json"))
+        )
+        let apps = OAuthConsentViewModel(container: container)
+        let pairing = PairingViewModel(container: container)
+        let address = "0x0123456789abcdef0123456789abcdef01234567"
+        policy.savePocketConfiguration(PocketConfiguration(
+            pocketMode: .standardEOA, pocketAddress: address, smartAccountP256PubKeyHex: nil,
+            ledgerBackupOwnerAddress: nil, smartAccountFactoryAddress: nil, smartAccountSaltHex: nil,
+            isBackupVerified: true, createdAt: Date()
+        ))
+        XCTAssertEqual(apps.mcpServerURLString, PostkeyDeployment.origin?.appendingPathComponent("mcp").absoluteString)
+        for input in [address, "https://wallet.example.com/mcp", "123456"] {
+            await pairing.handleScannedQRString(input)
+            let guidance = try XCTUnwrap(pairing.errorMessage)
+            XCTAssertTrue(guidance.contains("QR code"))
+            XCTAssertFalse(guidance.contains("private setup"))
+            XCTAssertFalse(guidance.contains("pnpm"))
+            XCTAssertEqual(pairing.step, .scanQR)
+        }
+        let expired = PairingQRPayload(v: "postkey/v1", workerUrl: "https://wallet.example.com",
+                                      workerId: "test", pairingNonce: "test", expiresAt: 1,
+                                      workerPubFingerprint: "test", macKey: "test")
+        await pairing.handleScannedQRString(String(decoding: try JSONEncoder().encode(expired), as: UTF8.self))
+        XCTAssertTrue(try XCTUnwrap(pairing.errorMessage).contains("expired"))
+        XCTAssertNil(policy.pairedWorker)
+        XCTAssertNil(apps.newlyMintedSecretToken)
+    }
+}
+
+extension ClearSigningViewModelTests {
+    func testGrokBotLabelRequiresPublishedClientAndBotCallback() {
+        let client = "https://cursor.com/oauth/mcp-client.json"
+        let callback = "https://www.cursor.com/bot/mcp/oauth/callback"
+        func request(_ id: String, _ uri: String) -> PendingOAuthConsentDTO {
+            PendingOAuthConsentDTO(consentId: "c", clientId: id, clientName: "Cursor", redirectUri: uri,
+                                   scopes: ["portfolio:read"], verificationCode: "123456",
+                                   createdAt: nil, requestedAt: nil, expiresAt: 100)
+        }
+        XCTAssertTrue(request(client, callback).isGrokBot)
+        XCTAssertFalse(request("test", callback).isGrokBot)
+        XCTAssertFalse(request(client, callback + "?different").isGrokBot)
+        XCTAssertFalse(request(client, "https://www.cursor.com/agents/mcp/oauth/callback").isGrokBot)
+    }
+
+    @MainActor
+    func testGrokConsentUsesDeviceIdentityAndKeepsPaymentKeysLocked() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let policy = LocalPolicyStore(storageURL: root.appendingPathComponent("policy.json"))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [AppConsentFixture.self]
+        let spending = SpySpendingKeyStore()
+        let container = AppContainer(
+            coreBridge: DefaultPostkeyCoreBridge(), spendingStore: spending,
+            deviceKeyStore: InMemoryDeviceKeyStore(), policyStore: policy,
+            nonceTracker: NonceTrackerStore(storageURL: root.appendingPathComponent("nonce.json")),
+            urlSession: URLSession(configuration: config)
+        )
+        let apps = OAuthConsentViewModel(container: container)
+        policy.savePocketConfiguration(PocketConfiguration(
+            pocketMode: .standardEOA, pocketAddress: "0x0123456789abcdef0123456789abcdef01234567",
+            smartAccountP256PubKeyHex: nil, ledgerBackupOwnerAddress: nil, smartAccountFactoryAddress: nil,
+            smartAccountSaltHex: nil, isBackupVerified: true, createdAt: Date()
+        ))
+        policy.savePairedWorker(PairedWorkerConfig(
+            workerURL: URL(string: "https://postkey.test")!, workerId: "test",
+            workerPubEd25519Base64Url: "example", workerPubMlDsa65Base64Url: "example",
+            workerPubFingerprint: "example", deviceId: "test", pocketId: "test", pairedAt: Date()
+        ))
+        XCTAssertEqual(apps.mcpServerURLString, "https://postkey.test/mcp")
+        await container.refreshInboxNow()
+        let request = try XCTUnwrap(apps.pendingConsents.first)
+        XCTAssertEqual(request.clientName, "Grok Bot")
+        XCTAssertEqual(request.redirectHost, "localhost:4545")
+        XCTAssertEqual(request.verificationCode, "123456")
+        await apps.decideConsent(request, approve: true)
+        XCTAssertNil(apps.errorMessage)
+        XCTAssertNotNil(apps.connectionMessage)
+        XCTAssertNil(apps.newlyMintedSecretToken)
+        XCTAssertEqual(spending.unwrapCount, 0)
+        XCTAssertEqual(spending.signCount, 0)
+        // Until the browser exchanges the code there is no app credential to show.
+        XCTAssertTrue(apps.activeConnectedAgents.isEmpty)
+    }
+}
+
+private final class AppConsentFixture: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, request.value(forHTTPHeaderField: "X-Postkey-Signature") != nil else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let body: String
+        switch (request.httpMethod, url.path) {
+        case ("GET", "/v1/device/inbox"):
+            body = """
+            {"frozen":false,"pending_approvals":[],"pending_consents":[{
+              "consent_id":"c_1","client_id":"test","client_name":"Grok Bot",
+              "redirect_uri":"http://localhost:4545/callback","scopes":["portfolio:read"],
+              "verification_code":"123456","expires_at":\(Int64(Date().timeIntervalSince1970) + 60)}]}
+            """
+        case ("POST", "/v1/device/oauth/consents/c_1/decision"):
+            body = "{}"
+        default:
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

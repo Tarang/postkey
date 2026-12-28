@@ -1,135 +1,130 @@
 import SwiftUI
 
-/// 100% Offline-Capable Local Panic Freeze + Server Sync + Residual Risk Warning (DESIGN.md §5.2).
-/// Pushed inside parent `NavigationStack` — NO nested `NavigationStack`!
-/// Works without touching spending keys (`device-auth` only for server sync).
 public struct PanicFreezeView: View {
     @Bindable public var viewModel: PanicFreezeViewModel
+    @State private var confirmResume = false
+    @State private var addingNote = false
+
+    private var frozen: Bool { viewModel.isLocallyFrozen }
+    private var activeColor: Color { frozen ? PostkeyTheme.cyan : PostkeyTheme.accent }
 
     public var body: some View {
-        AdaptivePageContainer(spacing: 18) {
-            statusCard
-
-            if !viewModel.residualPendingTransactions.isEmpty || !viewModel.workerReportedPendingTxs.isEmpty {
-                residualRiskWarningCard
-            }
-
-            if !viewModel.isLocallyFrozen {
-                PostkeyCard {
-                    PostkeyInputBox("Note (optional)") {
-                        TextField("Why are you freezing?", text: $viewModel.freezeReasonInput)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                    }
-
-                    PostkeyPrimaryButton(
-                        "Freeze Wallet Now",
-                        icon: "snowflake",
-                        tint: PostkeyTheme.coral,
-                        isLoading: viewModel.isSyncing
-                    ) {
-                        Task { await viewModel.triggerPanicFreeze() }
+        AdaptiveColumns {
+            PostkeyCard {
+                VStack(spacing: 14) {
+                    Image(systemName: frozen ? "snowflake" : "lock.open.fill")
+                        .font(.system(size: 36, weight: .medium))
+                        .foregroundStyle(activeColor)
+                        .frame(width: 82, height: 82)
+                        .background(activeColor.opacity(0.11), in: Circle())
+                        .overlay(Circle().stroke(activeColor.opacity(0.15), lineWidth: 1).padding(-7))
+                        .padding(.vertical, 10)
+                        .accessibilityHidden(true)
+                    Text(frozen ? "Wallet frozen" : "Wallet active")
+                        .font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    Text(frozen
+                         ? "You can’t approve payments on this iPhone until you unfreeze your wallet."
+                         : "Stop new payments on this iPhone immediately, even when you’re offline.")
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                        .lineSpacing(2)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.bottom, 8)
+                if frozen {
+                    PostkeyPrimaryButton("Unfreeze wallet", icon: "lock.open", isLoading: viewModel.isSyncing) {
+                        confirmResume = true
                     }
                     .disabled(viewModel.isSyncing)
+                    .alert("Allow new approvals?", isPresented: $confirmResume) {
+                        Button("Unfreeze wallet") { Task { await viewModel.liftPanicFreeze() } }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("You’ll be able to approve payments again on this iPhone.")
+                    }
+                } else {
+                    PostkeyPrimaryButton("Freeze wallet now", icon: "snowflake", tint: PostkeyTheme.coral,
+                                         isLoading: viewModel.isSyncing) {
+                        Task { await viewModel.triggerPanicFreeze() }
+                    }.disabled(viewModel.isSyncing)
+                    DisclosureGroup("Add a reason (optional)", isExpanded: $addingNote) {
+                        PostkeyInputBox("Shared with your server") {
+                            TextField("Short note", text: $viewModel.freezeReasonInput, axis: .vertical)
+                                .lineLimit(1...3)
+                        }.padding(.top, 10)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 44)
                 }
-            } else {
-                PostkeyPrimaryButton(
-                    "Unfreeze Wallet",
-                    icon: "play.circle.fill",
-                    tint: PostkeyTheme.emerald,
-                    isLoading: viewModel.isSyncing
-                ) {
-                    Task { await viewModel.liftPanicFreeze() }
-                }
-                .disabled(viewModel.isSyncing)
             }
-
-            if let msg = viewModel.coordinatorSyncStatusMessage {
-                PostkeyBanner(.info, title: "Sync status", message: msg)
+            if let status = viewModel.coordinatorSyncStatusMessage {
+                PostkeyBanner(.info, title: status)
+            } else if frozen && !viewModel.isSyncedWithCoordinator {
+                PostkeyBanner(.info, title: "Waiting for server confirmation")
+            }
+        } detail: {
+            if !viewModel.residualPendingTransactions.isEmpty || !viewModel.workerReportedPendingTxs.isEmpty {
+                pendingTransactions
             }
 
             PostkeyCard {
-                Text("How Freeze Works")
-                    .font(.headline)
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text("1. Stops all signing on this iPhone immediately — even with zero internet.\n2. Tells your Postkey server to pause all AI agents without needing Face ID.\n3. Clearly flags any already-sent transactions still waiting on-chain.")
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
+                Text("What changes").font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                effect("iphone", "On this iPhone", "Freezing blocks new approvals without needing to unlock your wallet.")
+                Divider()
+                effect("link", "Connected apps", "When online, Postkey also asks the server to pause requests from apps.")
+                Divider()
+                effect("clock.arrow.circlepath", "Earlier payments", "Payments you already sent can still go through.")
             }
         }
-        .navigationTitle("Freeze Wallet")
+        .navigationTitle("Freeze wallet")
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
-        .toolbarColorScheme(.dark, for: .navigationBar)
+        .sensoryFeedback(.impact, trigger: frozen)
     }
 
-    private var statusCard: some View {
-        PostkeyCard(
-            background: viewModel.isLocallyFrozen ? PostkeyTheme.coral.opacity(0.22) : PostkeyTheme.surface,
-            borderColor: viewModel.isLocallyFrozen ? PostkeyTheme.coral : PostkeyTheme.emerald.opacity(0.45)
-        ) {
-            HStack(spacing: 10) {
-                Image(systemName: viewModel.isLocallyFrozen ? "snowflake" : "checkmark.shield.fill")
-                    .font(.title2)
-                    .foregroundStyle(viewModel.isLocallyFrozen ? PostkeyTheme.coral : PostkeyTheme.emerald)
-                Text(viewModel.isLocallyFrozen ? "Wallet Frozen" : "Wallet Active")
-                    .font(.title2.bold())
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Spacer()
-            }
-
-            Text(
-                viewModel.isLocallyFrozen
-                    ? (viewModel.isSyncedWithCoordinator
-                        ? "Signing is blocked on both this iPhone and your server."
-                        : "Signing is blocked offline on this iPhone. Your server will sync automatically when online.")
-                    : "Freeze stops every new transaction immediately — even completely offline."
-            )
-            .font(.subheadline)
-            .foregroundStyle(PostkeyTheme.textSecondary)
+    private func effect(_ icon: String, _ title: String, _ message: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: icon).foregroundStyle(PostkeyTheme.accent).frame(width: 24).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.semibold))
+                Text(message).font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary).lineSpacing(2)
+            }.fixedSize(horizontal: false, vertical: true)
         }
+        .accessibilityElement(children: .combine)
     }
 
-    /// Explicit Layer-3 Residual Risk Warning per DESIGN.md §5.2!
-    private var residualRiskWarningCard: some View {
-        PostkeyCard(
-            background: PostkeyTheme.amber.opacity(0.18),
-            borderColor: PostkeyTheme.amber
-        ) {
-            Label("Already-Sent Transactions Pending On-Chain", systemImage: "exclamationmark.triangle.fill")
-                .font(.subheadline.bold())
+    private var pendingTransactions: some View {
+        PostkeyCard {
+            Label("Check earlier payments", systemImage: "exclamationmark.triangle.fill")
+                .font(.headline)
                 .foregroundStyle(PostkeyTheme.amber)
-            Text("Freezing stops all NEW approvals immediately, but transactions already sent to the blockchain cannot be recalled without replacing their nonce on-chain:")
-                .font(.caption)
-                .foregroundStyle(PostkeyTheme.textPrimary)
+            Text("A freeze can’t recall these transactions. Check their status before trying again.")
+                .font(.subheadline)
 
             ForEach(viewModel.residualPendingTransactions) { tx in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("Chain \(tx.chainId) · Nonce #\(tx.nonce) · \(tx.state.rawValue)")
-                        .font(.caption.bold())
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                    Text("Tx: \(tx.txHash ?? "UNKNOWN — DO NOT AUTO-RETRY")")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PostkeyTheme.canvas.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                let chain = SupportedChain.byChainId(tx.chainId)?.displayName ?? "Chain \(tx.chainId)"
+                transaction(chain, nonce: tx.nonce, state: tx.state, hash: tx.txHash)
             }
 
             let localIds = Set(viewModel.residualPendingTransactions.map(\.approvalId))
             ForEach(viewModel.workerReportedPendingTxs.filter { !localIds.contains($0.approvalId) }) { tx in
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("\(tx.displayChain) · \(tx.state.rawValue)")
-                        .font(.caption.bold())
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                    Text("Tx: \(tx.txHash ?? "UNKNOWN — DO NOT AUTO-RETRY")")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundStyle(PostkeyTheme.textSecondary)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(PostkeyTheme.canvas.opacity(0.5), in: RoundedRectangle(cornerRadius: 8))
+                transaction(tx.displayChain, nonce: tx.nonce, state: tx.state, hash: tx.txHash)
             }
+        }
+    }
+
+    private func transaction(_ chain: String, nonce: UInt64?, state: ApprovalState, hash: String?) -> some View {
+        let status = state.rawValue.replacingOccurrences(of: "_", with: " ").lowercased()
+        return VStack(alignment: .leading, spacing: 6) {
+            Divider()
+            Text("\(chain) · \(status)").font(.subheadline.bold())
+            if let nonce {
+                Text("Transaction number \(nonce)").font(.footnote)
+            }
+            Text(hash ?? "Status unknown. Don’t send again.")
+                .font(.system(.footnote, design: .monospaced))
+                .foregroundStyle(PostkeyTheme.textSecondary)
+                .textSelection(.enabled)
         }
     }
 }

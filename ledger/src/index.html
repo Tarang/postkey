@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src CSS_HASH; script-src SCRIPT_HASH; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<title>Postkey · Ledger controls</title>
+STYLE_TAG
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 24 28" width="24" height="28" aria-hidden="true"><path fill="#f54b00" d="M1 27V11C1 5 6 0 12 0a11 11 0 0 1 0 22H9v-7h3a4 4 0 1 0-4-4v12Z"/></svg>
+    Postkey
+  </div>
+  <div class="line"><span class="chip" id="network">Ledger controls</span><button type="button" id="disconnect" class="link" hidden>Close wallet</button></div>
+</header>
+<main>
+  <div id="status" role="status" aria-live="polite" tabindex="-1" hidden></div>
+  <section id="start" class="columns">
+    <div class="hero">
+      <img alt="" width="240" height="240" src="ART_URL">
+      <h1>Set the rules<br>for your iPhone.</h1>
+      <p>Use your Ledger to set payment limits, pause spending or recover your funds. Your iPhone still approves each payment.</p>
+    </div>
+    <div class="card">
+      <div id="offline">
+        <h2>Setup is paused</h2>
+        <p>This copy of Postkey isn’t connected to a smart wallet deployment. Your existing wallet is unchanged.</p>
+        <p>Use the Ledger controls built for your Postkey network. This page can’t accept funds or create a wallet.</p>
+      </div>
+      <form id="connect" hidden>
+        <h2>Open your smart wallet</h2>
+        <p>Copy the setup from Postkey on your iPhone. If you’ve already created the wallet, its address works too.</p>
+        <label for="setup">iPhone setup or smart wallet address</label>
+        <textarea id="setup" name="setup" rows="3" maxlength="3000" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" required placeholder="Paste the setup or a 0x address"></textarea>
+        <p class="hint">Never paste a recovery phrase or private key.</p>
+        <div id="choices" hidden>
+          <label for="provider">Browser wallet</label>
+          <select id="provider"></select>
+        </div>
+        <p>Choose the recovery account linked to your Ledger in your browser wallet. Check the address on your Ledger.</p>
+        <button id="open">Connect &amp; verify</button>
+        <p class="footnote">Connecting checks the account. You’ll review any changes separately.</p>
+      </form>
+    </div>
+  </section>
+  <section id="wallet" hidden>
+    <div class="line spread">
+      <div><h1 id="title" tabindex="-1">Your smart wallet</h1><p id="summary"></p></div>
+      <button id="reload" class="subtle">Refresh</button>
+    </div>
+    <div class="columns">
+      <div class="stack">
+        <div class="card">
+          <div class="line spread"><h2 id="balanceHeading">Your balance</h2><span id="state" class="chip"></span></div>
+          <div id="balances">
+            <div class="number" id="usdc"></div>
+            <div id="eth"></div>
+            <div id="deposit" class="hint"></div>
+          </div>
+          <dl>
+            <dt>Smart wallet</dt><dd id="account"></dd>
+            <dt>Ledger recovery account</dt><dd id="owner"></dd>
+          </dl>
+          <p class="hint" id="identity"></p>
+        </div>
+        <div id="current" class="card">
+          <h2>iPhone spending</h2>
+          <dl class="metrics" id="metrics"></dl>
+          <div class="stack buttons">
+            <button id="freeze" class="subtle"></button>
+            <button id="revoke" class="link" hidden>Revoke spending permission</button>
+          </div>
+        </div>
+      </div>
+      <div class="stack">
+        <div id="deployment" class="card">
+          <h2>Create on the network</h2>
+          <p>This is a new smart wallet. Make sure both addresses match your iPhone and Ledger. Your Ledger account pays the network fee.</p>
+          <p>Payments stay off until you set limits. Wait for confirmation before sending any funds.</p>
+          <button id="create">Review wallet creation</button>
+        </div>
+        <form id="policy" class="card">
+          <h2>Set spending limits</h2>
+          <p>Allow USDC payments on this network. Each payment still needs your approval on the iPhone.</p>
+          <div class="pair">
+            <div><label for="payment">Per payment</label><div class="input"><input inputmode="decimal" id="payment" value="100" maxlength="40" required><span>USDC</span></div></div>
+            <div><label for="daily">Per 24 hours</label><div class="input"><input inputmode="decimal" id="daily" value="500" maxlength="40" required><span>USDC</span></div></div>
+          </div>
+          <label for="days">Permission expires in</label>
+          <select id="days"><option value="1">1 day</option><option value="7">7 days</option><option value="14">14 days</option><option value="30" selected>30 days</option></select>
+          <p class="hint">Renewing keeps the last 24 hours of spending and resets the separate network fee budget.</p>
+          <button>Review limits</button>
+        </form>
+        <details id="recovery" class="card">
+          <summary>Recover funds</summary>
+          <form id="recover">
+            <p>Move funds from the smart wallet to the Ledger recovery address shown here. A missing phone? Freeze the wallet first.</p>
+            <label for="asset">Asset</label>
+            <select id="asset"><option>USDC</option><option>ETH</option><option value="deposit">ETH held for network fees</option></select>
+            <label for="amount">Amount</label>
+            <input id="amount" inputmode="decimal" maxlength="60" required autocomplete="off">
+            <button id="max" type="button" class="link">Use available balance</button>
+            <button>Review recovery</button>
+          </form>
+        </details>
+      </div>
+    </div>
+  </section>
+  <section id="receipt" class="card" hidden>
+    <h2 id="result" tabindex="-1"></h2>
+    <p id="guidance"></p>
+    <dl><dt>Transaction hash</dt><dd id="hash"></dd></dl>
+    <button id="check">Check status</button>
+  </section>
+</main>
+<footer><span>Postkey · Ledger controls</span><span>Keep recovery words offline.</span></footer>
+<dialog id="review" aria-labelledby="heading">
+  <h2 id="heading"></h2>
+  <p id="description"></p>
+  <dl id="details"></dl>
+  <details><summary>Transaction data</summary><code id="data"></code></details>
+  <p class="hint">Check the network, destination and action on your Ledger. Reject the request if you can’t verify them. Your wallet shows the final network fee.</p>
+  <button id="sign">Continue to Ledger</button>
+  <button id="cancel" class="link" autofocus>Cancel</button>
+</dialog>
+SCRIPT_TAG
+</body>
+</html>

@@ -11,6 +11,7 @@ import {
   utf8ToBytes,
 } from "../src/crypto/encoding.js";
 import { computeCanonicalSmartAccountAddress } from "../src/crypto/evm-tx.js";
+import { encodeDeterministicCbor } from "../src/crypto/cbor.js";
 
 export const TEST_FACTORY_ADDRESS = "0x1111111111111111111111111111111111111111";
 export const TEST_SWAP_GUARD_ADDRESS = "0x5555555555555555555555555555555555555555";
@@ -18,23 +19,27 @@ import {
   computeWorkerPubFingerprint,
   buildWalletPopTranscript,
   computePairingBootstrapMac,
+  computePairingCommitmentCode,
   deriveEvmAddressFromUncompressedPubKey,
   generateCompositeKeypair,
   generateXWingKeypair,
   signCompositeTranscript,
   signP256Pop,
   signSecp256k1Eip191Pop,
+  verifyCompositeTranscript,
   type CompositeKeypair,
   type XWingKeypair,
 } from "../src/crypto/pq.js";
 import {
   generatePairingQrPayload,
   type BootstrapBundle,
+  type PairingQrPayload,
 } from "../scripts/postkey-admin.js";
 import { PROTOCOL_VERSION, type AgentScope, type Env, type PocketMode } from "../src/types.js";
 
 export interface TestDevice {
   device_id: string;
+  walletRoute?: string;
   authKeys: CompositeKeypair;
   kemKeys: XWingKeypair;
   pocket_mode: PocketMode;
@@ -145,20 +150,33 @@ export async function pairTestDevice(
     workerPubFingerprint: bootstrap.worker_pub_fingerprint,
     ttlSeconds: 300,
   });
+  return pairUsingCode(env, qr, device);
+}
 
+export type LinkCode = Omit<PairingQrPayload, "v"> & { v: "postkey/link/v1" };
+
+export async function pairUsingCode(
+  env: Env,
+  qr: PairingQrPayload | LinkCode,
+  device: TestDevice,
+  review?: (consent: unknown) => void
+): Promise<Record<string, unknown>> {
+  const deviceBundle = {
+    device_auth_pub_ed25519: device.authKeys.ed25519PublicKey,
+    device_auth_pub_mldsa65: device.authKeys.mldsa65PublicKey,
+    device_kem_pub_x25519: device.kemKeys.x25519PublicKey,
+    device_kem_pub_mlkem768: device.kemKeys.mlkem768PublicKey,
+    pocket_address: device.pocket_address.toLowerCase(),
+    pocket_mode: device.pocket_mode,
+    pocket_pub_key: device.pocket_pub_key,
+  };
   const macKey = base64UrlToBytes(qr.mac_key);
   const bootstrapMac = computePairingBootstrapMac(macKey, {
     worker_id: env.WORKER_ID,
     pairing_nonce: qr.pairing_nonce,
     expires_at: qr.expires_at,
     device_id: device.device_id,
-    device_auth_pub_ed25519: device.authKeys.ed25519PublicKey,
-    device_auth_pub_mldsa65: device.authKeys.mldsa65PublicKey,
-    device_kem_pub_x25519: device.kemKeys.x25519PublicKey,
-    device_kem_pub_mlkem768: device.kemKeys.mlkem768PublicKey,
-    pocket_address: device.pocket_address,
-    pocket_mode: device.pocket_mode,
-    pocket_pub_key: device.pocket_pub_key,
+    ...deviceBundle,
     factory_address: device.factory_address,
     backup_owner: device.backup_owner,
     recovery_delay: device.recovery_delay,
@@ -181,7 +199,7 @@ export async function pairTestDevice(
       device_kem_pub_mlkem768: bytesToBase64Url(device.kemKeys.mlkem768PublicKey),
       pocket_address: device.pocket_address,
       pocket_mode: device.pocket_mode,
-      pocket_pub_key: bytesToBase64Url(device.pocket_pub_key),
+      ...(device.pocket_pub_key.length ? { pocket_pub_key: bytesToBase64Url(device.pocket_pub_key) } : {}),
       ...(device.factory_address ? { factory_address: device.factory_address } : {}),
       ...(device.backup_owner ? { backup_owner: device.backup_owner } : {}),
       ...(device.recovery_delay !== undefined ? { recovery_delay: device.recovery_delay } : {}),
@@ -192,30 +210,59 @@ export async function pairTestDevice(
     throw new Error(`Pair challenge failed (${challengeResp.status}): ${await challengeResp.text()}`);
   }
   const ch = (await challengeResp.json()) as {
+    worker_id: string;
+    worker_pub_ed25519: string;
+    worker_pub_mldsa65: string;
+    expires_at: number;
     worker_challenge_nonce: string;
     worker_signature: string;
     pairing_commitment_code: string;
+    consent?: unknown;
   };
+
+  // Mirror the phone's checks before the test wallet proves ownership.
+  const ed = base64UrlToBytes(ch.worker_pub_ed25519);
+  const ml = base64UrlToBytes(ch.worker_pub_mldsa65);
+  const binding = {
+    worker_id: qr.worker_id,
+    pairing_nonce: qr.pairing_nonce,
+    worker_challenge_nonce: ch.worker_challenge_nonce,
+    device_id: device.device_id,
+  };
+  const commitment = computePairingCommitmentCode({ ...binding, pocket_address: device.pocket_address });
+  const signed = await verifyCompositeTranscript(
+    {
+      ...binding,
+      domain: "postkey/v1/pair-worker-challenge",
+      version: PROTOCOL_VERSION,
+      device_pub_bundle_sha256: sha256(encodeDeterministicCbor(deviceBundle)),
+      expires_at: ch.expires_at,
+    },
+    base64UrlToBytes(ch.worker_signature),
+    { ed25519PublicKey: ed, mldsa65PublicKey: ml }
+  );
+  if (
+    ch.worker_id !== qr.worker_id || ch.expires_at !== qr.expires_at ||
+    computeWorkerPubFingerprint(ed, ml) !== qr.worker_pub_fingerprint ||
+    commitment !== ch.pairing_commitment_code || !signed
+  ) {
+    throw new Error("Pairing challenge did not match the phone's verified setup code");
+  }
+  review?.(ch.consent);
 
   const deviceConfirmSig = await signCompositeTranscript(
     {
-      device_id: device.device_id,
+      ...binding,
       domain: "postkey/v1/pair-device-confirm",
-      pairing_nonce: qr.pairing_nonce,
       pocket_address: device.pocket_address.toLowerCase(),
       pocket_mode: device.pocket_mode,
       version: PROTOCOL_VERSION,
-      worker_challenge_nonce: ch.worker_challenge_nonce,
-      worker_id: env.WORKER_ID,
     },
     device.authKeys
   );
 
   const popTranscript = buildWalletPopTranscript({
-    worker_id: env.WORKER_ID,
-    pairing_nonce: qr.pairing_nonce,
-    worker_challenge_nonce: ch.worker_challenge_nonce,
-    device_id: device.device_id,
+    ...binding,
     pocket_address: device.pocket_address,
     pocket_mode: device.pocket_mode,
     factory_address: device.factory_address,
@@ -243,6 +290,7 @@ export async function pairTestDevice(
   if (!confirmResp.ok) {
     throw new Error(`Pair confirm failed (${confirmResp.status}): ${await confirmResp.text()}`);
   }
+  if (qr.v === "postkey/link/v1") device.walletRoute = qr.pairing_nonce.slice("lnk_".length);
   return (await confirmResp.json()) as Record<string, unknown>;
 }
 
@@ -252,13 +300,14 @@ export async function signedDeviceFetch(
   method: string,
   pathAndQuery: string,
   bodyObj?: unknown,
-  opts?: { timestampOverride?: number; nonceOverride?: string; signPathOverride?: string }
+  opts?: { timestampOverride?: number; nonceOverride?: string; signPathOverride?: string; signRouteOverride?: string }
 ): Promise<Response> {
   const upperMethod = method.toUpperCase();
   const bodyStr = bodyObj !== undefined ? JSON.stringify(bodyObj) : "";
   const bodyBytes = upperMethod === "GET" || upperMethod === "DELETE" ? new Uint8Array(0) : utf8ToBytes(bodyStr);
   const ts = opts?.timestampOverride ?? Math.floor(Date.now() / 1000);
   const nonce = opts?.nonceOverride ?? bytesToBase64Url(randomBytes(18));
+  const signedRoute = opts?.signRouteOverride ?? device.walletRoute;
   const sig = await signCompositeTranscript(
     {
       body_sha256: sha256(bodyBytes),
@@ -269,7 +318,7 @@ export async function signedDeviceFetch(
       path_and_query: opts?.signPathOverride ?? pathAndQuery,
       ts,
       version: PROTOCOL_VERSION,
-      worker_id: env.WORKER_ID,
+      worker_id: env.WORKER_ID + (signedRoute ? "/" + signedRoute : ""),
     },
     device.authKeys
   );
@@ -278,6 +327,7 @@ export async function signedDeviceFetch(
     method: upperMethod,
     headers: {
       ...(bodyStr ? { "content-type": "application/json" } : {}),
+      ...(device.walletRoute ? { "x-postkey-wallet": device.walletRoute } : {}),
       "x-postkey-device-id": device.device_id,
       "x-postkey-timestamp": String(ts),
       "x-postkey-nonce": nonce,

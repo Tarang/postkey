@@ -48,6 +48,12 @@ public final class UniFFIPostkeyCoreBridge: PostkeyCoreBridging, @unchecked Send
         )
     }
 
+    func importSelectedAccount(words: String, index: UInt32) throws -> OpaqueSpendingKeyHandle {
+        let rustHandle = try PostkeyCore.importEoaAccount(mnemonic: words, accountIndex: index)
+        return OpaqueSpendingKeyHandle(address: rustHandle.address(), pocketMode: .standardEOA,
+                                       nativeReference: UncheckedSendableRef(rustHandle))
+    }
+
     public func exportRecoveryKit(handle: OpaqueSpendingKeyHandle, passphrase: String) throws -> String {
         guard let rustHandle = (handle.nativeReference as? UncheckedSendableRef<PostkeyCore.SpendingKeyHandle>)?.value else {
             throw SecurityError.spendingKeyNotInitialized

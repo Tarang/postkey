@@ -1,234 +1,486 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Tab 3: Activity & Wallet Backup.
-/// Clean dark timeline of wallet events, native `.fileExporter`/`.fileImporter` backup & restore,
-/// and collapsible hash-chain audit integrity tools.
 public struct HistoryRecoveryView: View {
     @Bindable public var viewModel: HistoryRecoveryViewModel
 
-    @State private var showExportSheet: Bool = false
-    @State private var showRestoreSheet: Bool = false
-    @State private var showBackupExporter: Bool = false
-    @State private var showAdvancedIntegrity: Bool = false
-    @State private var copiedReceipts: Bool = false
+    @State private var filter: ActivityFilter = .all
+    @State private var eventLimit = 20
+    @State private var copiedReceipts = false
+    @State private var selection: AuthorizationLogEntry?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     public var body: some View {
         NavigationStack {
-            AdaptivePageContainer(spacing: 18) {
-                if let status = viewModel.statusMessage {
-                    PostkeyBanner(.success, title: status)
-                }
-                if let err = viewModel.errorMessage {
-                    PostkeyBanner(.error, title: err)
-                }
-
-                // 1. Recent Activity Timeline
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        Text("Recent Activity")
-                            .font(.headline)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                        Spacer()
-                        PostkeyStatusBadge(
-                            viewModel.isLocalHashChainValid ? "Verified" : "Check Log",
-                            color: viewModel.isLocalHashChainValid ? PostkeyTheme.emerald : PostkeyTheme.coral
-                        )
-                    }
-
-                    if viewModel.localLogEntries.isEmpty {
-                        PostkeyCard {
-                            Text("No wallet activity yet. Approvals, rejections, and agent connections will show up here.")
-                                .font(.subheadline)
-                                .foregroundStyle(PostkeyTheme.textSecondary)
-                        }
-                    } else {
-                        PostkeyCard(padding: 12) {
-                            ForEach(Array(viewModel.localLogEntries.prefix(30).enumerated()), id: \.element.id) { idx, entry in
-                                if idx > 0 {
-                                    Divider().overlay(PostkeyTheme.border)
-                                }
-                                activityRow(entry)
-                            }
-                        }
-                    }
+            AdaptiveColumns {
+                if let status = viewModel.statusMessage { PostkeyBanner(.success, title: status) }
+                if let error = viewModel.errorMessage { PostkeyBanner(.error, title: error) }
+                if !viewModel.isLocalHashChainValid {
+                    PostkeyBanner(.error, title: "Activity check failed", message: "The record on this iPhone appears incomplete or changed.")
                 }
 
-                // 2. Wallet Backup & Restore Card (Jargon-free!)
-                backupCard
-
-                // 3. Collapsed Audit Log Verification (Power Users / Auditors)
-                PostkeyCard {
-                    DisclosureGroup("Audit Log Integrity & Receipts", isExpanded: $showAdvancedIntegrity) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Label(
-                                    viewModel.isLocalHashChainValid ? "Local SHA-256 chain valid" : "Chain integrity error",
-                                    systemImage: viewModel.isLocalHashChainValid ? "checkmark.seal.fill" : "xmark.octagon.fill"
-                                )
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(viewModel.isLocalHashChainValid ? PostkeyTheme.emerald : PostkeyTheme.coral)
-                                Spacer()
-                                Text("\(viewModel.localLogEntries.count) events")
-                                    .font(.caption2)
-                                    .foregroundStyle(PostkeyTheme.textSecondary)
-                            }
-
-                            if let head = viewModel.workerHeadStatus {
-                                Text("Server signed head #\(head.lastSyncedSeq) (\(head.workerSignatureVerified ? "Verified" : "INVALID"))")
-                                    .font(.caption2)
-                                    .foregroundStyle(head.workerSignatureVerified ? PostkeyTheme.emerald : PostkeyTheme.coral)
-                            }
-
-                            HStack(spacing: 10) {
-                                PostkeySecondaryButton("Sync Server Log", icon: "arrow.triangle.2.circlepath") {
-                                    Task { await viewModel.syncWorkerAuditLog() }
-                                }
-                                .disabled(viewModel.isBusy)
-
-                                PostkeySecondaryButton("Prepare Receipts", icon: "doc.text") {
-                                    viewModel.exportReceipts()
-                                }
-                            }
-
-                            if let receipts = viewModel.exportedReceiptsJson {
-                                PostkeySecondaryButton(
-                                    copiedReceipts ? "Receipts Copied (2m)" : "Copy Receipts (Local Only, 2m)",
-                                    icon: copiedReceipts ? "checkmark" : "doc.on.doc",
-                                    foreground: PostkeyTheme.cyan
-                                ) {
-                                    SensitivePasteboard.copy(receipts, ttlSeconds: 120)
-                                    copiedReceipts = true
-                                }
-                            }
-                        }
-                        .padding(.top, 10)
-                    }
-                    .foregroundStyle(PostkeyTheme.textSecondary)
+                if typeSize.isAccessibilitySize {
+                    activityPicker.pickerStyle(.menu)
+                } else {
+                    activityPicker.pickerStyle(.segmented)
                 }
+                if filter == .all, let setup = viewModel.currentWalletSetup {
+                    setupReceipt(setup)
+                }
+            } detail: {
+                timeline
+                verificationCard
             }
             .navigationTitle("Activity")
-            .toolbarBackground(PostkeyTheme.canvas, for: .navigationBar)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .refreshable {
-                await viewModel.syncWorkerAuditLog()
-            }
-            .sheet(isPresented: $showExportSheet, onDismiss: {
-                viewModel.clearExportedRecoveryKit()
-            }) {
-                exportBackupSheet
-            }
-            .sheet(isPresented: $showRestoreSheet) {
-                restoreBackupSheet
-            }
-        }
-    }
-
-    private var backupCard: some View {
-        PostkeyCard {
-            Label("Wallet Backup & Recovery", systemImage: "externaldrive.badge.checkmark")
-                .font(.headline)
-                .foregroundStyle(PostkeyTheme.textPrimary)
-
-            if let pocket = viewModel.pocketConfig, pocket.pocketMode == .smartAccountP256 {
-                Text("Your Smart Wallet is locked to this iPhone's security chip. If you lose this phone, recover funds directly from your Ledger backup wallet (\(pocket.ledgerBackupOwnerAddress ?? "configured")).")
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-            } else {
-                Text("Save a fresh encrypted backup file anytime, or restore a wallet completely offline.")
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-
-                HStack(spacing: 10) {
-                    PostkeySecondaryButton("Export Backup", icon: "square.and.arrow.up", foreground: PostkeyTheme.cyan) {
-                        viewModel.errorMessage = nil
-                        showExportSheet = true
-                    }
-                    PostkeySecondaryButton("Restore Offline", icon: "arrow.counterclockwise") {
-                        viewModel.errorMessage = nil
-                        showRestoreSheet = true
-                    }
+                if viewModel.isPaired && !viewModel.isBusy {
+                    await viewModel.syncWorkerAuditLog()
                 }
             }
+            .sheet(item: $selection) { entry in
+                ActivityReceipt(entry: entry, currentAddress: viewModel.pocketConfig?.pocketAddress)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+            }
         }
     }
 
-    private func activityRow(_ entry: AuthorizationLogEntry) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: iconForEvent(entry.eventType))
-                .font(.subheadline)
-                .foregroundStyle(colorForEvent(entry.eventType))
-                .frame(width: 24, height: 24)
-            VStack(alignment: .leading, spacing: 3) {
+    private var activityPicker: some View {
+        Picker("Activity type", selection: $filter) {
+            ForEach(ActivityFilter.allCases, id: \.self) { item in
+                Text(item.rawValue).tag(item)
+            }
+        }
+        .onChange(of: filter) { _, _ in eventLimit = 20 }
+    }
+
+    private func setupReceipt(_ entry: AuthorizationLogEntry) -> some View {
+        Button { selection = entry } label: {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text(humanEventTitle(entry.eventType))
+                    Label("This wallet", systemImage: entry.display.icon)
                         .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                    Spacer()
-                    Text(entry.timestamp, style: .time)
-                        .font(.caption2)
-                        .foregroundStyle(PostkeyTheme.textMuted)
+                        .foregroundStyle(PostkeyTheme.accent)
+                    Spacer(minLength: 8)
+                    Image(systemName: "arrow.up.right")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                        .accessibilityHidden(true)
                 }
-                Text(entry.summary)
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(entry.display.title)
+                        .font(.title2.bold()).tracking(-0.45)
+                    Text(entry.timestamp, format: .dateTime.month(.wide).day().year().hour().minute())
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                }
+                Text(entry.setupExplanation ?? entry.summary)
+                    .font(.subheadline)
+                    .lineSpacing(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                Label("Compare address", systemImage: "text.viewfinder")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(PostkeyTheme.accent)
             }
+            .padding(20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PostkeyTheme.flame.opacity(0.085), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityHint("Show the full wallet address and setup receipt.")
         }
-        .padding(.vertical, 4)
+        .buttonStyle(PostkeyPressStyle())
     }
 
-    private var exportBackupSheet: some View {
-        NavigationStack {
-            AdaptivePageContainer(spacing: 16) {
-                Text("Create Encrypted Backup File")
-                    .font(.title3.bold())
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text("Choose a backup password (12+ characters) and unlock with Face ID to save a new `Postkey-Backup.postkey` file.")
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-
-                PostkeyCard {
-                    PostkeyInputBox("New Backup Password (12+ chars)") {
-                        SecureField("Enter password", text: $viewModel.exportPassphrase)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
+    @ViewBuilder private var timeline: some View {
+        let pinned = filter == .all ? viewModel.currentWalletSetup?.id : nil
+        let events = viewModel.localLogEntries.filter { filter.includes($0) && $0.id != pinned }
+        if events.isEmpty && pinned == nil {
+            ContentUnavailableView(filter.emptyTitle, systemImage: filter.symbol, description: Text(filter.message))
+        } else {
+            let days = Dictionary(grouping: events.prefix(eventLimit)) {
+                Calendar.current.startOfDay(for: $0.timestamp)
+            }
+            ForEach(days.keys.sorted(by: >), id: \.self) { day in
+                VStack(alignment: .leading, spacing: 0) {
+                    dayHeading(day)
+                        .font(.headline)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.bottom, 6)
+                    let entries = days[day] ?? []
+                    ForEach(entries) { entry in
+                        if entry.id != entries.first?.id { Divider().padding(.leading, 52) }
+                        Button { selection = entry } label: {
+                            ActivityRow(entry: entry)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PostkeyPressStyle())
                     }
+                }
+                .padding(.top, 4)
+            }
+            if events.count > eventLimit {
+                PostkeySecondaryButton("Show earlier activity", icon: "chevron.down") { eventLimit += 20 }
+            }
+        }
+    }
 
-                    if viewModel.exportedRecoveryKitJson != nil {
-                        PostkeyPrimaryButton("Save Backup File", icon: "square.and.arrow.down.fill", tint: PostkeyTheme.emerald) {
-                            showBackupExporter = true
+    private func dayHeading(_ date: Date) -> Text {
+        if Calendar.current.isDateInToday(date) { return Text("Today") }
+        if Calendar.current.isDateInYesterday(date) { return Text("Yesterday") }
+        return Text(date, format: .dateTime.day().month(.wide).year())
+    }
+
+    private var verificationCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Only actions taken on this iPhone appear here. Incoming transfers aren’t listed.")
+                .font(.footnote)
+                .foregroundStyle(PostkeyTheme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Saved events · \(viewModel.localLogEntries.count)")
+                        .font(.subheadline)
+                    if let head = viewModel.workerHeadStatus {
+                        Text(head.workerSignatureVerified
+                             ? "Verified online through event #\(head.lastSyncedSeq)"
+                             : "Couldn’t verify online activity")
+                            .font(.subheadline)
+                            .foregroundStyle(head.workerSignatureVerified ? PostkeyTheme.emerald : PostkeyTheme.coral)
+                    }
+                    if viewModel.isPaired {
+                        PostkeySecondaryButton(viewModel.isBusy ? "Checking…" : "Check online activity", icon: "arrow.triangle.2.circlepath") {
+                            Task { await viewModel.syncWorkerAuditLog() }
                         }
-                        PostkeySecondaryButton("Copy Backup Text (Local Only, 2m)", icon: "doc.on.doc", foreground: PostkeyTheme.cyan) {
-                            if let kit = viewModel.exportedRecoveryKitJson {
-                                SensitivePasteboard.copy(kit, ttlSeconds: 120)
-                                viewModel.statusMessage = "Copied backup text locally (auto-clears in 2 min)."
-                            }
+                        .disabled(viewModel.isBusy)
+                    }
+                    Text("Receipts include your activity details. They stay on this iPhone’s clipboard for two minutes.")
+                        .font(.footnote)
+                        .foregroundStyle(PostkeyTheme.textSecondary)
+                    PostkeySecondaryButton(
+                        copiedReceipts ? "Receipts copied" : "Copy all receipts",
+                        icon: copiedReceipts ? "checkmark" : "doc.on.doc"
+                    ) {
+                        viewModel.exportReceipts()
+                        if let receipts = viewModel.exportedReceiptsJson {
+                            SensitivePasteboard.copy(receipts)
+                            viewModel.exportedReceiptsJson = nil
+                            copiedReceipts = true
                         }
-                    } else {
-                        PostkeyPrimaryButton("Unlock with Face ID & Create Backup", icon: "faceid", isLoading: viewModel.isBusy) {
+                    }
+                    .task(id: copiedReceipts) {
+                        guard copiedReceipts else { return }
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                        copiedReceipts = false
+                    }
+                }
+                .padding(.top, 12)
+            } label: {
+                Label(
+                    viewModel.isLocalHashChainValid ? "Verified local log and receipts" : "Check activity log",
+                    systemImage: viewModel.isLocalHashChainValid ? "checkmark.seal.fill" : "exclamationmark.triangle.fill"
+                )
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(viewModel.isLocalHashChainValid ? PostkeyTheme.textPrimary : PostkeyTheme.coral)
+                .frame(minHeight: 44)
+            }
+        }
+    }
+}
+
+private enum ActivityFilter: String, CaseIterable {
+    case all = "All", payments = "Payments", apps = "Apps"
+
+    func includes(_ entry: AuthorizationLogEntry) -> Bool {
+        switch self {
+        case .all: true
+        case .payments: entry.eventType.hasPrefix("APPROVAL_")
+        case .apps:
+            ["OAUTH_", "AGENT_", "BEARER_", "WORKER_PAIRED"].contains { entry.eventType.hasPrefix($0) }
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .all: "clock"
+        case .payments: "arrow.up.right"
+        case .apps: "square.grid.2x2"
+        }
+    }
+
+    var emptyTitle: String {
+        switch self {
+        case .all: "No activity yet"
+        case .payments: "No payments yet"
+        case .apps: "No app activity yet"
+        }
+    }
+
+    var message: String {
+        switch self {
+        case .all: "Decisions and changes you make on this iPhone will appear here."
+        case .payments: "See what you send or decline on this iPhone."
+        case .apps: "See which apps you allow or disconnect."
+        }
+    }
+}
+
+private extension AuthorizationLogEntry {
+    var setupExplanation: String? {
+        switch eventType {
+        case "STANDARD_POCKET_CREATED": return "Postkey created a new address. The password protects its backup file."
+        case "SMART_POCKET_CREATED": return "Postkey created a smart wallet with Ledger recovery."
+        case "WALLET_ACCOUNT_IMPORTED": return "You added this account from a recovery phrase on this iPhone."
+        case "OFFLINE_RECOVERY_RESTORED": return "Postkey recovered this address from an encrypted Postkey backup."
+        default: return nil
+        }
+    }
+
+    var display: (title: String, icon: String, color: Color) {
+        let accent = PostkeyTheme.accent
+        let caution = PostkeyTheme.coral
+        let success = PostkeyTheme.emerald
+        switch eventType {
+        case "APPROVAL_SIGNED_AND_BROADCAST": return ("Payment submitted", "arrow.up.right", accent)
+        case "APPROVAL_CONFIRMED": return ("Payment confirmed", "checkmark.circle", success)
+        case "APPROVAL_REVERTED": return ("Payment failed", "xmark.circle", caution)
+        case "APPROVAL_REJECTED": return ("Request declined", "xmark", caution)
+        case "APPROVAL_SUBMISSION_UNKNOWN": return ("Check transfer status", "clock", PostkeyTheme.amber)
+        case "LOCAL_PANIC_FREEZE_ACTIVATED": return ("Wallet frozen", "snowflake", caution)
+        case "PANIC_FREEZE_LIFTED": return ("Wallet unfrozen", "lock.open", success)
+        case "WORKER_PAIRED": return ("Wallet linked", "link", accent)
+        case "BEARER_TOKEN_MINTED": return ("App key created", "key", accent)
+        case "BEARER_TOKEN_REVOKED": return ("App access removed", "xmark.circle", caution)
+        case "OAUTH_CONSENT_APPROVED": return ("App access allowed", "link", success)
+        case "OAUTH_CONSENT_DENIED": return ("App access denied", "xmark", caution)
+        case "AGENT_MUTED": return ("App muted", "bell.slash", accent)
+        case "AGENT_UNMUTED": return ("App unmuted", "bell", accent)
+        case "BACKUP_VERIFIED": return ("Backup verified", "checkmark.seal", success)
+        case "RECOVERY_KIT_EXPORTED": return ("Backup created", "externaldrive", accent)
+        case "STANDARD_POCKET_CREATED": return ("Wallet created", "wallet.bifold", accent)
+        case "SMART_POCKET_CREATED": return ("Smart wallet created", "wallet.bifold", accent)
+        case "WALLET_ACCOUNT_IMPORTED": return ("Account imported", "wallet.bifold", success)
+        case "OFFLINE_RECOVERY_RESTORED": return ("Wallet restored", "arrow.counterclockwise", accent)
+        case "ADDRESS_BOOK_ADDED": return ("Contact saved", "person", accent)
+        case "DEVICE_KEM_ROTATED": return ("Device key updated", "key", accent)
+        case "WORKER_LOG_ROLLBACK_DETECTED", "WORKER_LOG_EQUIVOCATION_DETECTED", "WORKER_LOG_HEAD_REJECTED":
+            return ("Activity check failed", "exclamationmark.triangle", caution)
+        default: return (eventType.replacingOccurrences(of: "_", with: " ").capitalized, "clock", accent)
+        }
+    }
+}
+
+private struct ActivityRow: View {
+    let entry: AuthorizationLogEntry
+
+    var body: some View {
+        let display = entry.display
+        HStack(spacing: 12) {
+            PostkeyIcon(display.icon, color: display.color)
+            ViewThatFits(in: .horizontal) {
+                HStack {
+                    Text(display.title).font(.subheadline.weight(.semibold)).fixedSize()
+                    Spacer(minLength: 10)
+                    time.fixedSize()
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(display.title).font(.subheadline.weight(.semibold))
+                    time
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.medium)).foregroundStyle(PostkeyTheme.textMuted)
+        }
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    private var time: some View {
+        Text(entry.timestamp, format: .dateTime.hour().minute())
+            .font(.footnote.monospacedDigit())
+            .foregroundStyle(PostkeyTheme.textSecondary)
+    }
+}
+
+private struct ActivityReceipt: View {
+    let entry: AuthorizationLogEntry
+    let currentAddress: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            AdaptivePageContainer {
+                PostkeyIcon(entry.display.icon, color: entry.display.color)
+                PostkeyHeading(entry.display.title)
+                Text(entry.timestamp, format: .dateTime.day().month().year().hour().minute().second())
+                    .font(.subheadline).foregroundStyle(PostkeyTheme.textSecondary)
+                if let address = entry.setupAddress, let explanation = entry.setupExplanation {
+                    Text(explanation).font(.body).lineSpacing(3)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(currentAddress.flatMap(AddressFormatting.normalizeLowercase) == address
+                             ? "Current wallet address" : "Address at time of setup")
+                            .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
+                        MiddleHighlightAddressView(address: address, emphasizeMiddle: false)
+                        Text("Choose the same network in your other wallet and compare every character. Each address has its own balance.")
+                            .font(.subheadline).lineSpacing(2)
+                            .foregroundStyle(PostkeyTheme.textSecondary)
+                    }
+                    .privacySensitive()
+                    DisclosureGroup("Original receipt") {
+                        receipt.padding(.top, 10)
+                    }
+                } else {
+                    receipt
+                }
+            }
+            .navigationTitle("Activity details")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private var receipt: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(verbatim: entry.summary).textSelection(.enabled)
+            if let id = entry.approvalId {
+                Divider()
+                Text("Request ID").font(.footnote.weight(.semibold))
+                Text(verbatim: id).font(.footnote.monospaced()).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .privacySensitive()
+    }
+}
+
+// MARK: - Wallet backup, reached from Settings
+
+struct WalletBackupView: View {
+    @Bindable var viewModel: HistoryRecoveryViewModel
+    @State private var showExportSheet = false
+    @State private var showRestoreSheet = false
+
+    var body: some View {
+        AdaptiveColumns {
+            if viewModel.pocketConfig?.pocketMode == .smartAccountP256 {
+                SetupHeading(icon: "key.fill", title: "Ledger recovery",
+                             subtitle: "If you lose this iPhone, use your Ledger to recover your smart wallet.")
+            } else {
+                SetupHeading(icon: "lock.doc.fill", title: "Keep a private copy",
+                             subtitle: "Save your backup somewhere you can reach if you lose this iPhone. Keep the password separate.")
+            }
+        } detail: {
+            if let status = viewModel.statusMessage { PostkeyBanner(.success, title: status) }
+            if let error = viewModel.errorMessage { PostkeyBanner(.error, title: error) }
+            if let pocket = viewModel.pocketConfig, pocket.pocketMode == .smartAccountP256 {
+                if let ledger = pocket.ledgerBackupOwnerAddress {
+                    PostkeyCard {
+                        Text("Recovery address").font(.headline)
+                        Text(ledger)
+                            .font(.system(.footnote, design: .monospaced))
+                            .textSelection(.enabled)
+                    }
+                }
+            } else {
+                PostkeyPrimaryButton("Save a new backup", icon: "square.and.arrow.up") {
+                    viewModel.statusMessage = nil
+                    viewModel.errorMessage = nil
+                    showExportSheet = true
+                }
+                PostkeySecondaryButton("Restore from backup", icon: "arrow.counterclockwise") {
+                    viewModel.statusMessage = nil
+                    viewModel.errorMessage = nil
+                    showRestoreSheet = true
+                }
+                Text("Use a backup for this address. To restore a different account, choose Add wallet from the wallet menu.")
+                    .font(.footnote).foregroundStyle(PostkeyTheme.textSecondary)
+            }
+        }
+        .navigationTitle("Wallet backup")
+        .navigationBarTitleDisplayMode(.inline)
+        .disabled(viewModel.isBusy)
+        .onAppear {
+            viewModel.statusMessage = nil
+            viewModel.errorMessage = nil
+        }
+        .sheet(isPresented: $showExportSheet, onDismiss: {
+            viewModel.clearExportedRecoveryKit()
+            viewModel.exportPassphrase = ""
+            viewModel.errorMessage = nil
+        }) {
+            BackupExportSheet(viewModel: viewModel)
+        }
+        .sheet(isPresented: $showRestoreSheet, onDismiss: {
+            viewModel.offlineRestorePassphrase = ""
+            viewModel.offlineRestoreKitInput = ""
+            viewModel.offlineRestoreFileName = nil
+            viewModel.errorMessage = nil
+        }) {
+            BackupImportSheet(
+                backup: $viewModel.offlineRestoreKitInput, fileName: $viewModel.offlineRestoreFileName,
+                password: $viewModel.offlineRestorePassphrase, error: $viewModel.errorMessage,
+                isBusy: viewModel.isBusy, replacingWallet: true, open: viewModel.loadOfflineRestoreFile,
+                restore: { await viewModel.performOfflineRestore() }
+            )
+        }
+    }
+}
+
+private struct BackupExportSheet: View {
+    @Bindable var viewModel: HistoryRecoveryViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var showBackupExporter = false
+    @State private var confirmation = ""
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            AdaptivePageContainer {
+                if let backup = viewModel.exportedRecoveryKitJson {
+                    BackupFileLabel(name: "Postkey-Backup.postkey")
+                    PostkeyHeading("Backup ready", subtitle: "Save the file somewhere you can access if you lose this phone.")
+                    PostkeyPrimaryButton("Save backup file", icon: "square.and.arrow.down") {
+                        showBackupExporter = true
+                    }
+                    PostkeySecondaryButton(copied ? "Copied for two minutes" : "Copy backup text", icon: "doc.on.doc") {
+                        SensitivePasteboard.copy(backup)
+                        copied = true
+                    }
+                } else {
+                    PostkeyHeading("Protect your backup", subtitle: "Create a password for this copy. Older backup files still use their original passwords.")
+                    PostkeyCard {
+                        BackupPasswordFields(password: $viewModel.exportPassphrase, confirmation: $confirmation)
+                        PostkeyPrimaryButton("Create backup", icon: "lock.fill", isLoading: viewModel.isBusy) {
                             Task {
                                 await viewModel.exportStandardRecoveryKit()
                                 if viewModel.exportedRecoveryKitJson != nil {
+                                    confirmation = ""
                                     showBackupExporter = true
                                 }
                             }
                         }
-                        .disabled(viewModel.isBusy)
+                        .disabled(BackupInput.newPasswordIssue(viewModel.exportPassphrase) != nil
+                                  || confirmation != viewModel.exportPassphrase)
                     }
+                    .disabled(viewModel.isBusy)
                 }
 
-                if let err = viewModel.errorMessage {
-                    PostkeyBanner(.error, title: err)
+                if let error = viewModel.errorMessage {
+                    PostkeyBanner(.error, title: error)
                 }
             }
-            .navigationTitle("Export Backup")
+            .navigationTitle("Save a backup")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        viewModel.clearExportedRecoveryKit()
-                        showExportSheet = false
-                    }
-                    .foregroundStyle(PostkeyTheme.textPrimary)
+                    Button("Close") { dismiss() }
+                        .disabled(viewModel.isBusy)
                 }
             }
             .fileExporter(
@@ -239,143 +491,14 @@ public struct HistoryRecoveryView: View {
             ) { result in
                 switch result {
                 case .success:
-                    viewModel.statusMessage = "Saved encrypted backup file (Postkey-Backup.postkey)."
+                    viewModel.statusMessage = "Encrypted backup saved."
                     viewModel.errorMessage = nil
-                    viewModel.clearExportedRecoveryKit()
-                    showExportSheet = false
+                    dismiss()
                 case .failure(let error):
-                    viewModel.errorMessage = "Could not save backup file: \(error.localizedDescription)"
+                    viewModel.errorMessage = "Couldn’t save the file. \(error.localizedDescription)"
                 }
             }
         }
-        .preferredColorScheme(.dark)
-    }
-
-    private var restoreBackupSheet: some View {
-        OfflineActivityRestoreSheet(viewModel: viewModel)
-    }
-
-    private func humanEventTitle(_ type: String) -> String {
-        switch type {
-        case "APPROVAL_SIGNED_AND_BROADCAST": return "Approved & Sent"
-        case "APPROVAL_REJECTED": return "Rejected Request"
-        case "APPROVAL_SUBMISSION_UNKNOWN": return "Broadcast Pending Check"
-        case "LOCAL_PANIC_FREEZE_ACTIVATED": return "Wallet Frozen"
-        case "PANIC_FREEZE_LIFTED": return "Wallet Unfrozen"
-        case "WORKER_PAIRED": return "Server Connected"
-        case "BEARER_TOKEN_MINTED": return "AI Agent Connected"
-        case "BEARER_TOKEN_REVOKED": return "AI Agent Disconnected"
-        case "AGENT_MUTED": return "Agent Muted"
-        case "AGENT_UNMUTED": return "Agent Unmuted"
-        case "BACKUP_VERIFIED": return "Backup Verified"
-        case "RECOVERY_KIT_EXPORTED": return "Backup Exported"
-        case "STANDARD_POCKET_CREATED": return "Standard Wallet Created"
-        case "SMART_POCKET_CREATED": return "Smart Wallet Created"
-        case "OFFLINE_RECOVERY_RESTORED": return "Wallet Restored"
-        case "ADDRESS_BOOK_ADDED": return "Contact Saved"
-        default: return type.replacingOccurrences(of: "_", with: " ").capitalized
-        }
-    }
-
-    private func iconForEvent(_ type: String) -> String {
-        if type.contains("FREEZE") { return "snowflake" }
-        if type.contains("REJECTED") || type.contains("REVOKED") { return "xmark.circle.fill" }
-        if type.contains("SIGNED") || type.contains("VERIFIED") { return "checkmark.circle.fill" }
-        if type.contains("TOKEN") || type.contains("OAUTH") { return "sparkles" }
-        if type.contains("PAIRED") { return "link.circle.fill" }
-        return "clock.fill"
-    }
-
-    private func colorForEvent(_ type: String) -> Color {
-        if type.contains("FREEZE") || type.contains("REJECTED") || type.contains("REVOKED") { return PostkeyTheme.coral }
-        if type.contains("SIGNED") || type.contains("VERIFIED") || type.contains("PAIRED") { return PostkeyTheme.emerald }
-        return PostkeyTheme.cyan
-    }
-}
-
-private struct OfflineActivityRestoreSheet: View {
-    @Bindable var viewModel: HistoryRecoveryViewModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var showFileImporter: Bool = false
-    @State private var showPasteAdvanced: Bool = false
-
-    var body: some View {
-        NavigationStack {
-            AdaptivePageContainer(spacing: 16) {
-                Text("Restore Wallet Offline")
-                    .font(.title3.bold())
-                    .foregroundStyle(PostkeyTheme.textPrimary)
-                Text("Choose your `Postkey-Backup.postkey` file and enter your backup password. Works with zero internet.")
-                    .font(.subheadline)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-
-                PostkeyCard {
-                    PostkeySecondaryButton(
-                        viewModel.offlineRestoreFileName.map { "Selected: \($0)" } ?? "Choose Backup File",
-                        icon: viewModel.offlineRestoreFileName != nil ? "checkmark.doc.fill" : "folder.fill",
-                        foreground: viewModel.offlineRestoreFileName != nil ? PostkeyTheme.emerald : PostkeyTheme.cyan
-                    ) {
-                        showFileImporter = true
-                    }
-
-                    DisclosureGroup("Advanced: Paste backup text", isExpanded: $showPasteAdvanced) {
-                        TextEditor(text: $viewModel.offlineRestoreKitInput)
-                            .font(.system(.caption2, design: .monospaced))
-                            .scrollContentBackground(.hidden)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                            .frame(height: 100)
-                            .padding(8)
-                            .background(PostkeyTheme.surfaceElevated, in: RoundedRectangle(cornerRadius: 10))
-                            .padding(.top, 6)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(PostkeyTheme.textSecondary)
-
-                    PostkeyInputBox("Backup Password") {
-                        SecureField("Enter password", text: $viewModel.offlineRestorePassphrase)
-                            .foregroundStyle(PostkeyTheme.textPrimary)
-                    }
-                }
-
-                if let err = viewModel.errorMessage {
-                    PostkeyBanner(.error, title: err)
-                }
-            } footer: {
-                StickyActionBar {
-                    PostkeyPrimaryButton("Restore & Bind to Face ID", icon: "faceid", isLoading: viewModel.isBusy) {
-                        Task {
-                            await viewModel.performOfflineRestore()
-                            if viewModel.errorMessage == nil {
-                                dismiss()
-                            }
-                        }
-                    }
-                    .disabled(viewModel.isBusy)
-                }
-            }
-            .navigationTitle("Restore Offline")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .foregroundStyle(PostkeyTheme.textPrimary)
-                }
-            }
-            .fileImporter(
-                isPresented: $showFileImporter,
-                allowedContentTypes: [.item],
-                allowsMultipleSelection: false
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    if let url = urls.first {
-                        viewModel.loadOfflineRestoreFile(url: url)
-                    }
-                case .failure(let error):
-                    viewModel.errorMessage = "Could not open backup file: \(error.localizedDescription)"
-                }
-            }
-        }
-        .preferredColorScheme(.dark)
+        .interactiveDismissDisabled(viewModel.isBusy)
     }
 }

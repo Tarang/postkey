@@ -1,6 +1,8 @@
 # Postkey Offline Recovery Guide
 
-Both Postkey Pocket modes are engineered so you can **independently recover 100% of your funds** even if both your phone AND your self-hosted Cloudflare Worker are permanently lost, destroyed, or offline.
+> **Ledger-controlled v2 wallets** — Start with [Ledger controls](../ledger/README.md) for freeze and recovery. The smart-account instructions below describe the original v1 contract. A v2 owner change clears phone spending permission.
+
+Recovery depends on keeping the right backup for each wallet. On iPhone, switching or archiving a wallet leaves its keys on the same device. Neither action creates a backup. See [Add or switch a wallet](IPHONE.md#add-or-switch-a-wallet-in-build-7).
 
 > [!IMPORTANT]
 > **Always fund Postkey ONLY as an Agent Pocket.** Keep your main crypto vault outside Postkey on an external cold wallet (e.g., Ledger Stax), and **always verify your recovery kit before funding** a new pocket.
@@ -10,6 +12,10 @@ Both Postkey Pocket modes are engineered so you can **independently recover 100%
 ## Mode 1: Standard Pocket (Option B — `secp256k1` EOA)
 
 Standard Pocket uses a standard BIP-39 / BIP-44 (`m/44'/60'/0'/0/0`) EVM account wrapped locally by iOS Secure Enclave / Android StrongBox and backed up via an offline **Argon2id Recovery Kit** (`postkey-recovery/v1`).
+
+### Imported accounts on iPhone
+
+For accounts imported using recovery words, the selected address follows `m/44'/60'/0'/0/index`. Account 1 corresponds to index 0. Only that account key is backed up by Postkey. Keep the original recovery words separately for the other accounts and record which account you selected. When recovering, compare the full public address before enabling the account. Restore a different address through **Add wallet**. A matching backup can refresh the current wallet without losing its app connections.
 
 ### Recovery Kit Format (`postkey-recovery/v1`)
 - **KDF:** Argon2id (`m = 65536 KiB / 64 MiB`, `t = 3`, `p = 4`), 32-byte random salt.
@@ -21,13 +27,13 @@ Standard Pocket uses a standard BIP-39 / BIP-44 (`m/44'/60'/0'/0/0`) EVM account
    - If you still have another trusted device or CLI access to your Worker, freeze the Coordinator (`POST /v1/device/freeze` or revoke the lost device via admin bootstrap).
    - Remember: if the phone is unlocked and compromised, **sweeping funds on-chain is the only final guarantee**.
 2. **Decrypt & Verify Offline Recovery Kit:**
-   - Install Postkey on a clean phone and choose **Restore Standard Pocket -> Import Recovery Kit** (or enter your 24-word BIP-39 mnemonic).
+   - Install Postkey on a clean iPhone and choose **Restore from backup**. Import your recovery kit and enter its password.
    - Alternatively, recover completely independently of Postkey by importing your BIP-39 mnemonic (derivation path `m/44'/60'/0'/0/0`) into any standard audited EVM hardware/software wallet (MetaMask, Rabby, Frame, Ledger) on Base / Arbitrum / Ethereum.
 3. **Sweep Pocket Funds:**
    - Transfer ETH, USDC, and USDT to your external vault or a newly generated pocket.
-4. **Re-Pair Replacement Phone (Fresh Device Keys):**
-   - Run `postkey-admin init-pair` on your trusted workstation to generate a new single-use pairing QR.
-   - Pair the new phone. Postkey always generates **brand-new `device-kem` and `device-auth` keys** and revokes the old device—never reusing credentials from a lost/stolen phone.
+4. **Reconnect your apps on the replacement iPhone**
+   - Start a new connection in Grok Bot or your other MCP client. In Postkey, tap **Scan QR code**. Compare the six digits on both screens and review the requested permissions before approving.
+   - A new installation creates a separate connection. Restoring your wallet does not transfer app permissions or history, and does not revoke the old phone. Handle the lost device separately.
 
 ---
 

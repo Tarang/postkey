@@ -10,7 +10,7 @@ import Observation
 @MainActor
 @Observable
 public final class PanicFreezeViewModel {
-    public var freezeReasonInput: String = "Emergency local panic freeze"
+    public var freezeReasonInput: String = ""
     public var coordinatorSyncStatusMessage: String?
     public var workerReportedPendingTxs: [WorkerPendingSubmittedTx] = []
     public var isSyncing: Bool = false
@@ -36,6 +36,7 @@ public final class PanicFreezeViewModel {
 
     /// Triggers 100% offline local Panic Freeze immediately, then attempts best-effort Coordinator Freeze.
     public func triggerPanicFreeze() async {
+        coordinatorSyncStatusMessage = nil
         let reason = freezeReasonInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? "Manual Panic Freeze"
             : freezeReasonInput
@@ -50,7 +51,7 @@ public final class PanicFreezeViewModel {
         // Layer 2: Best-effort Coordinator Freeze via `device-auth` (NO spending key / NO biometry!)
         guard let worker = container.policyStore.pairedWorker,
               let deviceHandle = try? container.loadOrInitializeDeviceIdentity() else {
-            coordinatorSyncStatusMessage = "Local Panic Freeze is ACTIVE offline. All signing is blocked on this phone."
+            coordinatorSyncStatusMessage = "This iPhone is frozen, even offline. No server confirmed the freeze."
             return
         }
 
@@ -69,13 +70,14 @@ public final class PanicFreezeViewModel {
             if let head = res.eventHead {
                 _ = try? container.authLog.verifyAndRecordWorkerHead(head, worker: worker)
             }
-            coordinatorSyncStatusMessage = "Both Local Signer AND Worker Coordinator are FROZEN."
+            coordinatorSyncStatusMessage = "Your server also confirmed the freeze."
         } catch {
-            coordinatorSyncStatusMessage = "Local Panic Freeze is ACTIVE offline (all signing stopped). Worker unreachable (\(error.localizedDescription)) — Coordinator freeze will auto-sync once back online."
+            coordinatorSyncStatusMessage = "This iPhone is frozen offline. Couldn’t reach your server. \(error.localizedDescription)"
         }
     }
 
     public func liftPanicFreeze() async {
+        coordinatorSyncStatusMessage = nil
         isSyncing = true
         defer { isSyncing = false }
 
@@ -88,11 +90,12 @@ public final class PanicFreezeViewModel {
                     worker: worker,
                     deviceHandle: deviceHandle
                 )
-                coordinatorSyncStatusMessage = "Freeze lifted on both phone and Worker Coordinator."
+                coordinatorSyncStatusMessage = "Your server also lifted the freeze."
             } catch {
-                coordinatorSyncStatusMessage = "Local freeze lifted; Worker unreachable (\(error.localizedDescription))."
+                coordinatorSyncStatusMessage = "This iPhone is active. Your server may still be frozen. \(error.localizedDescription)"
             }
         }
+        freezeReasonInput = ""
         container.policyStore.clearLocalPanicFreeze()
         container.authLog.append(eventType: "PANIC_FREEZE_LIFTED", summary: "Owner lifted Panic Freeze")
     }

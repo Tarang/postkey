@@ -26,14 +26,22 @@ public final class AppContainer {
 
     public private(set) var cachedDeviceHandle: OpaqueDeviceIdentityHandle?
     public var lastGlobalBannerError: String?
+    public private(set) var isProcessingApproval = false
+    // A pending SwiftUI task can outlive its screen during a wallet switch.
+    // Never begin another approval or restart that wallet's inbox off screen.
+    var isSelectedWallet = true
+    private var receiptTask: Task<Void, Never>?
 
     public init(
         coreBridge: PostkeyCoreBridging? = nil,
         spendingStore: SpendingKeyStoreProtocol? = nil,
         deviceKeyStore: DeviceKeyStoreProtocol? = nil,
         policyStore: LocalPolicyStore? = nil,
+        authLog: AuthorizationLogStore? = nil,
         nonceTracker: NonceTrackerStore? = nil,
-        urlSession: URLSession? = nil
+        urlSession: URLSession? = nil,
+        ledgerProfile: Bool = false,
+        standardProfileID: UUID? = nil
     ) {
         let bridge: PostkeyCoreBridging
         if let injected = coreBridge {
@@ -48,16 +56,23 @@ public final class AppContainer {
             #endif
         }
         let hardenedSession = urlSession ?? WorkerAPIClient.makeHardenedNoRedirectSession()
-        let bioManager = BiometricRecoveryManager()
-        let spending = spendingStore ?? SecureEnclaveSpendingKeyStore { secErr in
+        func profileURL(_ file: String) -> URL? {
+            if ledgerProfile { return LedgerProfile.storageURL(file) }
+            return standardProfileID.map { LedgerProfile.standardStorageURL($0, file) }
+        }
+        let bioManager = BiometricRecoveryManager(ledgerProfile: ledgerProfile, standardProfileID: standardProfileID)
+        let policy = policyStore ?? LocalPolicyStore(storageURL: profileURL("local-policy-state.json"))
+        let spending = spendingStore ?? SecureEnclaveSpendingKeyStore(
+            ledgerProfile: ledgerProfile, standardProfileID: standardProfileID,
+            standardVaultID: policy.pocketConfig?.standardVaultID
+        ) { secErr in
             Task { @MainActor in
                 bioManager.handleSecurityError(secErr)
             }
         }
-        let deviceStore = deviceKeyStore ?? KeychainDeviceKeyStore()
-        let policy = policyStore ?? LocalPolicyStore()
-        let log = AuthorizationLogStore(coreBridge: bridge)
-        let nonces = nonceTracker ?? NonceTrackerStore()
+        let deviceStore = deviceKeyStore ?? KeychainDeviceKeyStore(ledgerProfile: ledgerProfile, standardProfileID: standardProfileID)
+        let log = authLog ?? AuthorizationLogStore(coreBridge: bridge, storageURL: profileURL("receipts.json"))
+        let nonces = nonceTracker ?? NonceTrackerStore(storageURL: profileURL("nonces.json"))
         let worker = WorkerAPIClient(session: hardenedSession, coreBridge: bridge)
         let broadcast = DirectBroadcastService(session: hardenedSession, workerClient: worker)
         let indieVerifier = IndependentVerifierService(session: hardenedSession)
@@ -84,7 +99,10 @@ public final class AppContainer {
         self.biometricRecovery = bioManager
         self.recoveryService = RecoveryKitService(coreBridge: bridge, spendingStore: spending)
 
-        self.cachedDeviceHandle = try? loadOrInitializeDeviceIdentity()
+        // An empty draft may be cancelled without leaving a device identity behind.
+        if standardProfileID == nil || policy.pocketConfig != nil {
+            self.cachedDeviceHandle = try? loadOrInitializeDeviceIdentity()
+        }
         push.onNotificationTappedRefreshInbox = { [weak self] in
             Task { @MainActor in
                 await self?.refreshInboxNow()
@@ -102,10 +120,13 @@ public final class AppContainer {
         var wrapKey = try deviceKeyStore.loadOrCreateDeviceWrappingKey32()
         defer { SecureMemory.zeroize(&wrapKey) }
 
-        if let sealed = try? deviceKeyStore.loadSealedDeviceIdentity() {
+        do {
+            let sealed = try deviceKeyStore.loadSealedDeviceIdentity()
             let unsealed = try coreBridge.unsealDeviceIdentity(sealedBlob: sealed.sealedIdentityBlob, wrappingKey32: wrapKey)
             cachedDeviceHandle = unsealed
             return unsealed
+        } catch SecurityError.deviceIdentityNotInitialized {
+            // Only a missing identity permits provisioning a new one.
         }
 
         let newDeviceId = "ios-\(UUID().uuidString.lowercased())"
@@ -149,7 +170,22 @@ public final class AppContainer {
         authLog.append(eventType: "DEVICE_KEM_ROTATED", summary: "Rotated X-Wing device-kem to v\(rotatedHandle.kemKeyVersion)")
     }
 
+    public func stopLiveServices() {
+        receiptTask?.cancel()
+        receiptTask = nil
+        inboxService.stopSync()
+    }
+
     public func startLiveServices() {
+        guard isSelectedWallet else { return }
+        receiptTask?.cancel()
+        receiptTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.checkReceipts()
+                guard self != nil else { return }
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
         let handle = try? loadOrInitializeDeviceIdentity()
         inboxService.startForegroundSync { [weak self] in
             MainActor.assumeIsolated {
@@ -159,18 +195,21 @@ public final class AppContainer {
         if let worker = policyStore.pairedWorker, let handle {
             Task {
                 await pushManager.uploadTokenIfNeeded(workerClient: workerClient, worker: worker, deviceHandle: handle)
-                await broadcastService.reconcilePendingTransactions(
-                    nonceTracker: nonceTracker,
-                    rpcPrefs: policyStore.state.rpcPreferences,
-                    worker: worker,
-                    deviceHandle: handle
-                )
             }
         }
     }
 
+    private func checkReceipts() async {
+        guard !isProcessingApproval, let pocket = policyStore.pocketConfig else { return }
+        await broadcastService.reconcilePendingTransactions(
+            nonceTracker: nonceTracker, rpcPrefs: policyStore.state.rpcPreferences,
+            worker: policyStore.pairedWorker, deviceHandle: cachedDeviceHandle, pocket: pocket,
+            authLog: authLog
+        )
+    }
+
     public func refreshInboxNow() async {
-        guard let handle = try? loadOrInitializeDeviceIdentity() else { return }
+        guard isSelectedWallet, let handle = try? loadOrInitializeDeviceIdentity() else { return }
         await inboxService.refreshNow(deviceHandle: handle)
     }
 
@@ -183,27 +222,36 @@ public final class AppContainer {
     /// 4. Broadcasts DIRECTLY from phone to EVM RPC / ERC-4337 Bundler (never handing raw signed tx to Worker!).
     /// 5. Records outbound recipient, cumulative spend, nonce, and hash-chained local auth log.
     public func approveAndBroadcast(_ originalModel: ClearSigningDisplayModel) async throws -> ApprovalExecutionResult {
+        guard isSelectedWallet else { throw DirectBroadcastError.requestChanged }
         guard let pocket = policyStore.pocketConfig else {
             throw SecurityError.spendingKeyNotInitialized
         }
-        guard !policyStore.isLocallyFrozen else {
+        guard !isProcessingApproval else { throw DirectBroadcastError.alreadySubmitted }
+        isProcessingApproval = true
+        defer { isProcessingApproval = false }
+        try nonceTracker.checkAvailable(approvalId: originalModel.approvalId, chainId: originalModel.guaranteed.chainId,
+                                        pocketAddress: pocket.pocketAddress, nonce: originalModel.guaranteed.nonce)
+        guard !policyStore.isLocallyFrozen, !inboxService.coordinatorFrozen else {
             throw CoreBridgeError.panicFrozenOffline
         }
         guard !biometricRecovery.isSigningBlockedByBiometry else {
             throw SecurityError.biometrySetChangedRequiresRecovery
         }
+        guard Date() < originalModel.expiresAt else { throw DirectBroadcastError.requestChanged }
         if case .hardBlock(let reasons) = originalModel.policyDecision {
             throw CoreBridgeError.policyHardBlocked(reasons)
         }
 
-        let deviceHandle = try? loadOrInitializeDeviceIdentity()
+        guard let paired = policyStore.pairedWorker, inboxService.isCurrent(originalModel) else {
+            throw DirectBroadcastError.requestChanged
+        }
+        let deviceHandle = try loadOrInitializeDeviceIdentity()
         var modelToSign = originalModel
 
         // Re-quote on phone open if tight TTL is near expiry (< 15s left), strictly running
         // independent RPC/price/USD-cap verification, checking `.hardBlock`, and asserting reviewed bounds!
-        if originalModel.expiresAt.timeIntervalSinceNow < 15,
-           let worker = policyStore.pairedWorker,
-           let deviceHandle {
+        if originalModel.expiresAt.timeIntervalSinceNow < 15 {
+            let worker = paired
             let refreshedWire = try await workerClient.requoteApproval(
                 approvalId: originalModel.approvalId,
                 worker: worker,
@@ -221,8 +269,46 @@ public final class AppContainer {
             )
         }
 
-        guard Date() < modelToSign.expiresAt else {
-            throw CoreBridgeError.policyHardBlocked(["Approval quote expired before signing."])
+        let checkedModel = modelToSign
+        let validate: @MainActor @Sendable () throws -> Void = { [self] in
+            try Task.checkCancellation()
+            guard pocket == policyStore.pocketConfig, paired == policyStore.pairedWorker,
+                  !inboxService.coordinatorFrozen, !policyStore.isLocallyFrozen,
+                  !biometricRecovery.isSigningBlockedByBiometry,
+                  !policyStore.isAgentMuted(checkedModel.untrustedContext.clientId),
+                  Date() < checkedModel.expiresAt,
+                  checkedModel.executionPayloadFormat == (pocket.pocketMode == .standardEOA ? .eip1559UnsignedRlp : .erc4337PackedUserOp)
+            else { throw DirectBroadcastError.requestChanged }
+            try policyStore.checkRequiredPrices(checkedModel.estimated)
+        }
+        if pocket.ledgerChainID != nil {
+            try await LedgerPolicyReader().validatePayment(pocket: pocket, model: modelToSign)
+        }
+        // A request can be cancelled by the app while the review sheet is open.
+        // Verify the current revision just before prompting for biometrics.
+        let current = try await workerClient.fetchDeviceApproval(
+            approvalId: checkedModel.approvalId, worker: paired, deviceHandle: deviceHandle
+        )
+        guard current.state == .pendingApproval,
+              current.approvalId == checkedModel.approvalId,
+              current.quoteId == checkedModel.quoteId,
+              current.sequence == checkedModel.sequence,
+              current.clientId == checkedModel.untrustedContext.clientId,
+              current.chainId == checkedModel.guaranteed.chainId
+        else { throw DirectBroadcastError.requestChanged }
+        try validate()
+
+        // Account for the spend before the send starts, even if iOS terminates
+        // this process after the provider accepts it but before we get a reply.
+        let recordSpend: @MainActor @Sendable () -> Void = { [self] in
+            policyStore.recordCommittedSpend(
+                approvalId: checkedModel.approvalId,
+                assetId: spendAssetId(from: checkedModel.guaranteed.intent),
+                amountAtomic: checkedModel.guaranteed.spendAmountAtomic,
+                usdEstimate: checkedModel.estimated.spendUsdMicros.map {
+                    WireEncoding.formatAtomicDecimal($0, decimals: 6)
+                } ?? checkedModel.estimated.estimatedSpendUsd
+            )
         }
 
         let reasonText = "Approve \(modelToSign.guaranteed.spendAmountDisplay) on \(modelToSign.guaranteed.chainName) (\(modelToSign.requestCode))"
@@ -255,6 +341,8 @@ public final class AppContainer {
                 isLocallyFrozen: policyStore.isLocallyFrozen
             )
 
+            SecureMemory.zeroize(&rawKek)
+            guard Date() < modelToSign.expiresAt else { throw DirectBroadcastError.requestChanged }
             outcome = try await broadcastService.broadcastSignedEoaTransaction(
                 signedRawTxHex: signed.signedRawTxHex,
                 expectedTxHash: signed.txHash,
@@ -264,8 +352,10 @@ public final class AppContainer {
                 nonce: signed.nonce,
                 rpcPrefs: policyStore.state.rpcPreferences,
                 nonceTracker: nonceTracker,
-                worker: policyStore.pairedWorker,
-                deviceHandle: deviceHandle
+                worker: paired,
+                deviceHandle: deviceHandle,
+                validateBeforeSend: validate,
+                onReserved: recordSpend
             )
 
         case .smartAccountP256:
@@ -302,6 +392,7 @@ public final class AppContainer {
                 signature: p256Sig
             )
 
+            guard Date() < modelToSign.expiresAt else { throw DirectBroadcastError.requestChanged }
             outcome = try await broadcastService.broadcastSignedSmartAccountUserOp(
                 finalizedUserOpJson: finalizedOp,
                 expectedUserOpHash: hwOp.userOpHashHex,
@@ -311,19 +402,14 @@ public final class AppContainer {
                 nonce: hwOp.nonce,
                 rpcPrefs: policyStore.state.rpcPreferences,
                 nonceTracker: nonceTracker,
-                worker: policyStore.pairedWorker,
-                deviceHandle: deviceHandle
+                worker: paired,
+                deviceHandle: deviceHandle,
+                validateBeforeSend: validate,
+                onReserved: recordSpend
             )
         }
 
-        // Update local authority records (cumulative spend using independent SPEND USD estimate — NOT gas fee!)
         policyStore.resetAgentRejectionBackoff(clientId: modelToSign.untrustedContext.clientId)
-        policyStore.recordCommittedSpend(
-            approvalId: modelToSign.approvalId,
-            assetId: spendAssetId(from: modelToSign.guaranteed.intent),
-            amountAtomic: modelToSign.guaranteed.spendAmountAtomic,
-            usdEstimate: modelToSign.estimated.estimatedSpendUsd
-        )
 
         switch outcome {
         case .submitted(let txHash):
@@ -352,23 +438,26 @@ public final class AppContainer {
     }
 
     /// Rejects an approval using ONLY `device-auth` — NEVER touches or unlocks spending keys!
-    public func rejectApproval(_ model: ClearSigningDisplayModel, reasonCode: String = "USER_REJECTED") async {
+    public func rejectApproval(_ model: ClearSigningDisplayModel, reasonCode: String = "USER_REJECTED") async throws {
+        guard !isProcessingApproval, !nonceTracker.alreadyHandled(model.approvalId),
+              let worker = policyStore.pairedWorker else { throw DirectBroadcastError.requestChanged }
+        isProcessingApproval = true
+        defer { isProcessingApproval = false }
+        let handle = try loadOrInitializeDeviceIdentity()
+        try await workerClient.submitApprovalDecision(
+            approvalId: model.approvalId,
+            request: ApprovalDecisionRequest(decision: "rejected", txHash: nil, nonce: nil, reasonCode: reasonCode),
+            worker: worker,
+            deviceHandle: handle
+        )
         policyStore.recordAgentRejection(clientId: model.untrustedContext.clientId)
         authLog.append(
             eventType: "APPROVAL_REJECTED",
             approvalId: model.approvalId,
-            summary: "User rejected \(model.requestCode) from \(model.untrustedContext.sanitizedAgentName) (\(reasonCode))"
+            summary: "Declined \(model.requestCode) from \(model.untrustedContext.sanitizedAgentName)"
         )
-        if let worker = policyStore.pairedWorker,
-           let handle = try? loadOrInitializeDeviceIdentity() {
-            try? await workerClient.submitApprovalDecision(
-                approvalId: model.approvalId,
-                request: ApprovalDecisionRequest(decision: "rejected", txHash: nil, nonce: nil, reasonCode: reasonCode),
-                worker: worker,
-                deviceHandle: handle
-            )
-            await inboxService.refreshNow(deviceHandle: handle)
-        }
+        inboxService.removeDeclined(model.approvalId)
+        await inboxService.refreshNow(deviceHandle: handle)
     }
 
     /// Re-verifies a refreshed requote through `IndependentVerifierService` (preserving USD caps,
@@ -380,12 +469,13 @@ public final class AppContainer {
         verifierOverride: IndependentVerifierService? = nil
     ) async throws -> ClearSigningDisplayModel {
         let activeVerifier = verifierOverride ?? verifier
-        let verifiedRefreshed = await activeVerifier.independentlyVerify(
+        let independentlyVerified = await activeVerifier.independentlyVerify(
             model: refreshedDecoded,
             rpcPrefs: policyStore.state.rpcPreferences,
             spendLimits: policyStore.state.spendLimits,
             spendHistory: policyStore.state.spendHistory
         )
+        let verifiedRefreshed = policyStore.applyingPriceRequirement(to: independentlyVerified)
         if case .hardBlock(let reasons) = verifiedRefreshed.policyDecision {
             throw CoreBridgeError.policyHardBlocked(reasons)
         }
@@ -398,7 +488,11 @@ public final class AppContainer {
         original: ClearSigningDisplayModel,
         refreshed: ClearSigningDisplayModel
     ) throws {
-        guard refreshed.guaranteed.chainId == original.guaranteed.chainId,
+        guard refreshed.approvalId == original.approvalId,
+              refreshed.untrustedContext.clientId == original.untrustedContext.clientId,
+              refreshed.executionPayloadFormat == original.executionPayloadFormat,
+              refreshed.guaranteed.chainId == original.guaranteed.chainId,
+              spendAssetId(from: refreshed.guaranteed.intent) == spendAssetId(from: original.guaranteed.intent),
               refreshed.guaranteed.recipientAddressChecksummed.lowercased() == original.guaranteed.recipientAddressChecksummed.lowercased(),
               refreshed.guaranteed.spendAssetLabel == original.guaranteed.spendAssetLabel,
               compareDecimalUnsignedStrings(refreshed.guaranteed.spendAmountAtomic, original.guaranteed.spendAmountAtomic) <= 0,

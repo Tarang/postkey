@@ -1,6 +1,8 @@
 export interface Env {
   WALLET_COORDINATOR: DurableObjectNamespace;
   OAUTH_KV: KVNamespace;
+  /** Per-request coordinator hint. Undefined selects the original coordinator. */
+  walletRoute?: string;
 
   WORKER_ID: string;
   DCR_ENABLED?: string;
@@ -45,6 +47,8 @@ export interface Env {
   MAX_DAILY_USD_MICROS?: string;
   FINALITY_CONFIRMATIONS?: string;
   POSTKEY_ACCOUNT_FACTORY_ADDRESS?: string;
+  POSTKEY_ACCOUNT_FACTORY_V2_ADDRESS?: string;
+  POSTKEY_LEDGER_CHAIN_ID?: string;
   SWAP_GUARD_ADDRESS?: string;
 }
 

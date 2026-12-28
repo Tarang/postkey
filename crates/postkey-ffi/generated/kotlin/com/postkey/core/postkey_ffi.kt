@@ -828,6 +828,8 @@ internal interface UniffiForeignFutureCompleteVoid : com.sun.jna.Callback {
 
 
 
+
+
 // A JNA Library to expose the extern-C FFI definitions.
 // This is an implementation detail which will be called internally by the public API.
 
@@ -959,6 +961,8 @@ internal interface UniffiLib : Library {
     ): Pointer
     fun uniffi_postkey_ffi_fn_func_generate_eoa_pocket_with_recovery_kit(`passphrase`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): RustBuffer.ByValue
+    fun uniffi_postkey_ffi_fn_func_import_eoa_account(`mnemonic`: RustBuffer.ByValue,`accountIndex`: Int,uniffi_out_err: UniffiRustCallStatus,
+    ): Pointer
     fun uniffi_postkey_ffi_fn_func_restore_eoa_pocket_from_recovery_kit(`kitJson`: RustBuffer.ByValue,`passphrase`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
     ): Pointer
     fun uniffi_postkey_ffi_fn_func_unseal_and_sign_eip1559_tx(`sealedBlob`: RustBuffer.ByValue,`wrappingKey32`: RustBuffer.ByValue,`unsignedTxRlp`: RustBuffer.ByValue,`policyStateJson`: RustBuffer.ByValue,`registryJson`: RustBuffer.ByValue,`contextJson`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1117,6 +1121,8 @@ internal interface UniffiLib : Library {
     ): Short
     fun uniffi_postkey_ffi_checksum_func_generate_eoa_pocket_with_recovery_kit(
     ): Short
+    fun uniffi_postkey_ffi_checksum_func_import_eoa_account(
+    ): Short
     fun uniffi_postkey_ffi_checksum_func_restore_eoa_pocket_from_recovery_kit(
     ): Short
     fun uniffi_postkey_ffi_checksum_func_unseal_and_sign_eip1559_tx(
@@ -1257,6 +1263,9 @@ private fun uniffiCheckApiChecksums(lib: UniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_postkey_ffi_checksum_func_generate_eoa_pocket_with_recovery_kit() != 64595.toShort()) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_postkey_ffi_checksum_func_import_eoa_account() != 2984.toShort()) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_postkey_ffi_checksum_func_restore_eoa_pocket_from_recovery_kit() != 60618.toShort()) {
@@ -3757,6 +3766,19 @@ public object FfiConverterSequenceTypeAddressChunkFfi: FfiConverterRustBuffer<Li
     )
     }
     
+
+        /**
+         * Import only the explicitly selected EVM account. The first account is index zero.
+         */
+    @Throws(FfiException::class) fun `importEoaAccount`(`mnemonic`: kotlin.String, `accountIndex`: kotlin.UInt): SpendingKeyHandle {
+            return FfiConverterTypeSpendingKeyHandle.lift(
+    uniffiRustCallWithError(FfiException) { _status ->
+    UniffiLib.INSTANCE.uniffi_postkey_ffi_fn_func_import_eoa_account(
+        FfiConverterString.lower(`mnemonic`),FfiConverterUInt.lower(`accountIndex`),_status)
+}
+    )
+    }
+
 
     @Throws(FfiException::class) fun `restoreEoaPocketFromRecoveryKit`(`kitJson`: kotlin.String, `passphrase`: kotlin.String): SpendingKeyHandle {
             return FfiConverterTypeSpendingKeyHandle.lift(

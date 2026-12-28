@@ -4,6 +4,42 @@ import XCTest
 final class OfflineFreezeAndNonceTests: XCTestCase {
 
     @MainActor
+    func testReplacingOfflineWalletDetachesOldRouteButKeepsLocalFreeze() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let file = tempDir.appendingPathComponent("policy.json")
+        let policy = LocalPolicyStore(storageURL: file)
+        func wallet(_ address: String) -> PocketConfiguration {
+            PocketConfiguration(pocketMode: .standardEOA, pocketAddress: address,
+                                smartAccountP256PubKeyHex: nil, ledgerBackupOwnerAddress: nil,
+                                smartAccountFactoryAddress: nil, smartAccountSaltHex: nil,
+                                isBackupVerified: true, createdAt: Date())
+        }
+        let a = "0x" + String(repeating: "a", count: 40)
+        let b = "0x" + String(repeating: "b", count: 40)
+        policy.savePocketConfiguration(wallet(a))
+        let original = PairedWorkerConfig(
+            workerURL: URL(string: "https://example.org")!, workerId: "worker",
+            workerPubEd25519Base64Url: "test", workerPubMlDsa65Base64Url: "test",
+            workerPubFingerprint: "test", deviceId: "unit", pocketId: "wallet-a",
+            pairedAt: Date(), walletRoute: String(repeating: "1", count: 32)
+        )
+        policy.savePairedWorker(original)
+        policy.activateLocalPanicFreeze(reason: "Local safety")
+        policy.markCoordinatorFreezeSynced()
+        XCTAssertFalse(policy.savePocketConfiguration(wallet(a.uppercased())))
+        XCTAssertEqual(policy.pairedWorker, original)
+        XCTAssertTrue(policy.savePocketConfiguration(wallet(b)))
+        XCTAssertNil(policy.pairedWorker)
+        let reloaded = LocalPolicyStore(storageURL: file)
+        XCTAssertEqual(reloaded.pocketConfig?.pocketAddress, b)
+        XCTAssertNil(reloaded.pairedWorker)
+        XCTAssertTrue(reloaded.isLocallyFrozen)
+        XCTAssertFalse(reloaded.state.localFreezeSyncedWithCoordinator)
+    }
+
+    @MainActor
     func testOfflinePanicFreezeSucceedsWithoutWorkerAndSurfacesResidualPendingTxs() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)

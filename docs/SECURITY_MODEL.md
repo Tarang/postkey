@@ -1,10 +1,35 @@
-# Postkey Security Model & Honest Guarantee Matrix
+# Postkey security model
 
-Postkey makes **zero misleading security claims**. Every layer has an explicit trust boundary, verified invariant, and documented limit.
+## What an iPhone approval allows
+
+Connecting Grok gives it the permissions shown on the phone. The QR code identifies a connection request. Compare the digits and check the selected wallet, app and return address before approving. An app with portfolio access can read the connected address and supported balances. A payment request still needs a separate phone signature. Neither Grok nor the Worker receives a spending key.
+
+| | Standard wallet | Ledger-controlled wallet (v2) |
+| --- | --- | --- |
+| Address | Existing account, with its own backup | New smart wallet on one configured chain. Funds and connections stay with the original wallet until you act. |
+| Signing | The iPhone unlocks the wrapped wallet secret for local signing. A restored copy of the wallet can also sign. | A device key separate from the Ledger signs each payment on the iPhone. The Ledger recovery account sets the permission and can withdraw funds itself. |
+| Limits | The app checks local spending history, amounts and fees. These settings cannot constrain another copy of the key. | The contract additionally enforces native USDC only, the amount per transfer, a rolling 24-hour total, expiration and a separate ETH fee budget. Phone payments start disabled. |
+| Lost phone | Follow [backup and recovery](RECOVERY.md). A local freeze only affects devices that observe it. | Use [Ledger controls](../ledger/README.md) to freeze and recover assets. Wait for confirmation on the network. Unfreezing alone leaves spending disabled. |
+
+The iPhone dollar limits depend on prices. Enable **Require USD estimates** to block a payment if either its value or its fee cannot be priced. Price estimates can change. The contract measures limits in token units and ETH, independently of those estimates.
+
+### Multiple Standard wallets
+
+Each additional wallet has an independent device identity, spending vault, policy file, activity log and pending payment records. Selecting a different wallet changes the active iPhone profile. Existing remote grants remain bound to their original wallet and must be explicitly revoked to end access. Only the active wallet runs foreground sync. Archive is reversible and retains keys.
+
+Importing an existing account gives Postkey signing authority for that entire address. For a separate spending allowance, keep a dedicated account. Import is local and passes the entered words from the iPhone interface to the native code. Swift strings and keyboard buffers cannot be guaranteed to disappear immediately. Only the selected account key goes into the encrypted vault and any resulting Postkey export. The original wallet retains its own signing authority.
+
+### Ledger authority and release conditions
+
+The recovery account has full withdrawal authority even during a freeze. Anyone with control of that account can change permissions or recover the wallet's assets. Verify the recovery address on the Ledger itself. Selecting an address in a browser wallet cannot establish where the key is stored. Never enter a Ledger backup phrase into Postkey. The phone and browser exchange public setup data only.
+
+Grants last at most 30 days. Changing the policy preserves the prior 24 hours of USDC spending and advances the EntryPoint nonce. A new grant refreshes a separate 0.03 ETH fee budget, capped at 0.01 ETH per operation. Validation reserves the full signed maximum, even if execution later fails. Actual network fees may be lower. An already included payment cannot be undone by revoking the grant.
+
+The Worker, app and Ledger controls require matching chain and factory settings. The [release checks](LEDGER_DEPLOYMENT.md) describe the local rehearsal and the remaining hardware and public network steps. Automated checks do not constitute an independent audit. The following v1 design describes the original accounts.
 
 ---
 
-## 1. Honest Guarantee Matrix
+## 1. Original account design (v1)
 
 | Layer | Actual v1 Guarantee | Non-Guarantee / Explicit Limit |
 | :--- | :--- | :--- |
@@ -81,6 +106,11 @@ Postkey makes **zero misleading security claims**. Every layer has an explicit t
 - **Canonical Serialization:** Deterministic CBOR (RFC 8949 §4.2); non-canonical CBOR is rejected on decode; no floating-point types for monetary amounts.
 - **Composite Signatures (`lamps-ed25519-mldsa65-v1`):** `Ed25519 (64B) || ML-DSA-65 (3309B)` = 3373 bytes. Strict AND-combiner failing closed if either half fails.
 - **Application Envelope (`xwing-hpke-sha256-aes256gcm-v1`):** RFC 9180 Base HPKE with X-Wing KEM (`X25519 + ML-KEM-768`), HKDF-SHA256, AES-256-GCM, library-derived `base_nonce` (never static zero), and canonical CBOR AAD binding `(version, worker_id, device_id, approval_id, sequence, expires_at)`.
-- **Pairing Protocol (No TOFU):** Explicit CLI admin bootstrap (`BOOTSTRAP_SECRET` in Cloudflare Worker Secrets); QR carries HKDF-derived `mac_key` binding `(pairing_nonce, expires_at, worker_id)`—never the raw secret; single-use `pairing_nonce`; mutual Worker challenge-response + wallet-key proof-of-possession + counterfactual CREATE2 verification for Smart Accounts.
+- **Legacy private pairing:** Explicit CLI admin bootstrap (`BOOTSTRAP_SECRET` in Cloudflare Worker Secrets); QR carries HKDF-derived `mac_key` binding `(pairing_nonce, expires_at, worker_id)`—never the raw secret; single-use `pairing_nonce`; mutual Worker challenge-response + wallet-key proof-of-possession + counterfactual CREATE2 verification for Smart Accounts.
 - **Offline Recovery Kit (`postkey-recovery/v1`):** Argon2id (`m=64 MiB, t=3, p=4`), 32-byte salt, 12-byte CSPRNG nonce, AES-256-GCM with KDF parameters authenticated in canonical CBOR AAD.
 - **Smart Account P-256 Signing:** `SHA-256("postkey.userop.v1" || chainId(32B) || account(20B) || entryPoint(20B) || userOpHash(32B))` (121-byte preimage compatible with Secure Enclave & StrongBox `SHA256withECDSA`), wire signature `0x01 || r(32B) || s(32B)` with strict low-`s` (`1 <= s <= N/2`).
+
+
+### Wallet-scoped browser links
+
+Each browser link expires in five minutes and can bind to one wallet. A new phone proves possession of its wallet and device keys in a fresh coordinator. Only a signed request from an already registered device can attach a link to an existing wallet. A separate signed consent gates OAuth, followed by browser session verification and PKCE exchange. The QR is private. Only scan a page you opened yourself and compare the code and return address before approving. Pin the public Worker host and fingerprint in deployed iPhone builds. The six digits are a comparison aid, never a password or proof of identity.

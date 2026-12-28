@@ -61,14 +61,14 @@ export const MCP_TOOLS = [
   {
     name: "wallet_portfolio",
     description:
-      "Read compact pocket balances across supported chains (Base, Arbitrum, Base Sepolia, Arbitrum Sepolia). Dust and unknown tokens are separated cleanly.",
+      "Check ETH and listed tokens on Base, Arbitrum and their Sepolia test networks by default. Request Polygon separately to read POL and Polygon USDT (USDT0). Missing balances cannot establish that a wallet is empty.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       properties: {
         chain: {
           type: "string",
-          description: "Optional chain slug (base, arbitrum, base-sepolia, arbitrum-sepolia).",
+          description: "Optional network (base, arbitrum, base-sepolia, arbitrum-sepolia). Use 'polygon' or '137' for read-only Polygon balances.",
         },
       },
     },
@@ -590,21 +590,29 @@ async function executeMcpTool(
   switch (toolName) {
     case "wallet_portfolio": {
       requireScope(auth.scopes, "portfolio:read");
-      const chain = typeof args["chain"] === "string" ? args["chain"] : undefined;
+      const chain = args["chain"];
+      if (chain !== undefined && (typeof chain !== "string" || !chain.trim())) {
+        throw new PostkeyError(400, "INVALID_REQUEST", "Choose a supported network or omit the chain filter.");
+      }
       const portfolio = await buildPortfolioPayload(env, chain);
-      const chains = portfolio["chains"] as Array<{
-        chain: string;
-        native: { balance: string; symbol: string };
-        tokens: Array<{ symbol: string; balance: string }>;
-        dust_token_count: number;
-      }>;
-      const lines = [
-        `Pocket: ${portfolio["pocket_address"] ?? "unpaired"} (${portfolio["pocket_mode"] ?? "none"}) | Frozen: ${portfolio["frozen"]}`,
-        ...chains.map((c) => {
-          const toks = c.tokens.map((t) => `${t.balance} ${t.symbol}`).join(", ");
-          return `- ${c.chain}: ${c.native.balance} ${c.native.symbol}${toks ? `, ${toks}` : ""}${c.dust_token_count > 0 ? ` (+${c.dust_token_count} dust)` : ""}`;
-        }),
-      ];
+      const lines: string[] = [];
+      if (!portfolio.pocket_address) {
+        lines.push("No wallet is connected. Connect Postkey on your iPhone before checking balances.");
+      } else {
+        lines.push(`Wallet ${portfolio.pocket_address} (${portfolio.pocket_mode}) · Frozen: ${portfolio.frozen}`);
+        if (portfolio.chains.some(c => c.warnings?.includes("NETWORK_UNVERIFIED"))) {
+          lines.push("Couldn’t verify the Polygon network. No balances were read.");
+        } else if (portfolio.status !== "available") {
+          lines.push("Some balances are unavailable. Try again later.");
+        }
+        lines.push(portfolio.coverage_note);
+        for (const c of portfolio.chains) {
+          const amounts = [c.native, ...c.tokens, ...c.dust_tokens].map(t =>
+            t.available ? `${t.balance} ${t.symbol}` : `${t.symbol} unavailable`
+          );
+          lines.push(`- ${c.chain}${c.is_testnet ? " (test network)" : ""}: ${amounts.join(", ")}`);
+        }
+      }
       return {
         content: [{ type: "text", text: lines.join("\n") }],
         structuredContent: portfolio,
@@ -728,6 +736,7 @@ async function executeMcpTool(
         expires_in: Number(data["expires_in"] ?? 0),
         poll_after_ms: Number(data["poll_after_ms"] ?? 0),
         tx_hash: typeof data["tx_hash"] === "string" ? data["tx_hash"] : undefined,
+        user_op_hash: typeof data["user_op_hash"] === "string" ? data["user_op_hash"] : undefined,
         explorer_url: typeof data["explorer_url"] === "string" ? data["explorer_url"] : undefined,
       });
       return {

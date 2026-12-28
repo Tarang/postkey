@@ -10,11 +10,14 @@ public final class BiometricRecoveryManager {
     public private(set) var state: BiometricInvalidationState = .valid
     public private(set) var biometryDisplayName: String = "Face ID"
 
-    private let domainStateStorageKey = "org.postkey.biometry.evaluatedDomainState.v1"
+    let domainStateStorageKey: String
     private let defaults: UserDefaults
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(defaults: UserDefaults = .standard, ledgerProfile: Bool = false, standardProfileID: UUID? = nil) {
         self.defaults = defaults
+        domainStateStorageKey = ledgerProfile
+            ? "org.postkey.biometry.evaluatedDomainState.ledger.v2"
+            : "org.postkey.biometry.evaluatedDomainState.v1" + LedgerProfile.keySuffix(false, standardProfileID)
         refreshBiometryCapability()
     }
 
@@ -98,11 +101,11 @@ public final class BiometricRecoveryManager {
         case .valid:
             return ""
         case .biometryNotEnrolled:
-            return "Enable \(biometryDisplayName) to Sign"
+            return "Enable \(biometryDisplayName) to approve payments"
         case .biometryLockedOut:
-            return "\(biometryDisplayName) Temporarily Locked"
+            return "\(biometryDisplayName) temporarily locked"
         case .biometryEnrollmentChanged:
-            return "\(biometryDisplayName) Changed — Restore Needed"
+            return "\(biometryDisplayName) changed. Restore your wallet."
         }
     }
 
@@ -117,7 +120,7 @@ public final class BiometricRecoveryManager {
         case .biometryEnrollmentChanged:
             switch mode {
             case .standardEOA:
-                return "Your \(biometryDisplayName) settings changed, so your wallet key was locked for safety. Open Activity → Restore Offline with your backup file to unlock it with your current \(biometryDisplayName)."
+                return "Your \(biometryDisplayName) settings changed, so your wallet key was locked for safety. Open Settings → Wallet backup → Restore from backup with your backup file to unlock it with your current \(biometryDisplayName)."
             case .smartAccountP256:
                 return "Your \(biometryDisplayName) settings changed, so your hardware wallet key was locked for safety. Use your offline Ledger backup wallet to link this iPhone again."
             }
@@ -127,7 +130,7 @@ public final class BiometricRecoveryManager {
     public func recoveryGuidance(for mode: PocketMode) -> String {
         switch mode {
         case .standardEOA:
-            return "Because Postkey uses strict biometryCurrentSet protection, changing Face ID/Touch ID permanently invalidated the Secure Enclave wrapper key. Use History & Recovery Kit to restore your Standard Pocket from your Argon2id Recovery Kit or 24-word mnemonic, then re-bind to your current biometrics."
+            return "Changing Face ID or Touch ID invalidated this wallet’s biometryCurrentSet key. Restore your Postkey backup with its password to use the new biometric settings."
         case .smartAccountP256:
             return "Because Postkey uses strict biometryCurrentSet protection, changing Face ID/Touch ID permanently invalidated your Secure Enclave P-256 signing key. Use your offline Ledger Stax backup recovery owner to rotate to a new Secure Enclave P-256 key or sweep pocket funds safely."
         }

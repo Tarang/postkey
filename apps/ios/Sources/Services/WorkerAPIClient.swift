@@ -246,6 +246,23 @@ public final class WorkerAPIClient: Sendable {
         )
     }
 
+    /// An already paired phone claims the browser request using its own device identity.
+    /// The code stays in the signed request body and never goes into a URL.
+    public func reviewLink(
+        pairingNonce: String,
+        macKey: String,
+        worker: PairedWorkerConfig,
+        deviceHandle: OpaqueDeviceIdentityHandle
+    ) async throws -> PendingOAuthConsentDTO {
+        try await sendDeviceSigned(
+            worker: worker,
+            deviceHandle: deviceHandle,
+            method: "POST",
+            pathAndQuery: "/v1/device/links",
+            body: ["pairing_nonce": pairingNonce, "mac_key": macKey]
+        )
+    }
+
     public func fetchPendingOAuthConsents(
         worker: PairedWorkerConfig,
         deviceHandle: OpaqueDeviceIdentityHandle
@@ -413,7 +430,7 @@ public final class WorkerAPIClient: Sendable {
             method: method.uppercased(),
             pathAndQuery: pathAndQuery,
             bodyBytes: bodyBytes,
-            workerId: worker.workerId,
+            workerId: worker.workerId + (worker.walletRoute.map { "/" + $0 } ?? ""),
             timestamp: timestamp,
             nonce: nonce
         )
@@ -423,6 +440,10 @@ public final class WorkerAPIClient: Sendable {
         req.timeoutInterval = 15
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue(deviceHandle.deviceId, forHTTPHeaderField: "X-Postkey-Device-Id")
+        if let route = worker.walletRoute {
+            guard PairedWorkerConfig.isValidWalletRoute(route) else { throw WorkerAPIError.invalidResponse }
+            req.setValue(route, forHTTPHeaderField: "X-Postkey-Wallet")
+        }
         req.setValue(String(timestamp), forHTTPHeaderField: "X-Postkey-Timestamp")
         req.setValue(nonce, forHTTPHeaderField: "X-Postkey-Nonce")
         req.setValue(signature, forHTTPHeaderField: "X-Postkey-Signature")
